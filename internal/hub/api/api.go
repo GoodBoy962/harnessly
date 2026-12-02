@@ -478,7 +478,9 @@ func New(o Options) (*Hub, error) {
 		ShareAliases: cfg.DesignShareAliases, PlatformAPI: cfg.DesignPlatformAPI, Transport: func(id string) http.RoundTripper { return px.Transport(id) },
 		LinkKey: linkKey, Notice: notice,
 		Bell: func(ctx context.Context, machineID, to, key, title, text, link string) {
-			h.Notices.Ring(ctx, machineID, to, key, title, text, link)
+			if !h.Notices.Ring(ctx, machineID, to, key, title, text, link) {
+				machineNotice(ctx, db, px, cfg.PublicURL, cfg.DesignPlatformAPI, machineID, to, key, title, text, link)
+			}
 		}, Shared: true, Kits: kitAccess(cfg, db, o),
 		TeamLevel: cfg.DesignAccess.TeamLevel, ClosedUnrecorded: closedUnrecorded, TrustedProxies: cfg.TrustedProxies, DesignPolicy: designPolicy,
 		Opens: (&machaccess.Checker{Config: cfg, DB: db, Authz: h.Spaces.Authz, IsAdmin: h.Auth.IsInstanceAdmin, Log: log,
@@ -538,7 +540,8 @@ func New(o Options) (*Hub, error) {
 			Secret: h.hookSecret, NoSpool: func(ctx context.Context, org string) bool { return h.Features.On(ctx, org, features.HooksNoSpool) },
 			OAuth:       sources.OAuthNet{AllowPrivate: cfg.OAuthAllowPrivate, RootCAs: o.OAuthRootCAs, Route: cfg.OAuthRoute},
 			CallbackURL: strings.TrimRight(cfg.PublicURL, "/") + sources.CallbackPath,
-			Transport:   func(id string) http.RoundTripper { return h.Proxy.Transport(id) }})
+			Transport:   func(id string) http.RoundTripper { return h.Proxy.Transport(id) },
+			LocalTools:  h.localToolsOn})
 		h.Automations.UseHooks(h.Sources)
 		sourcesSink = h.Sources
 		h.sourcesManual = o.SourcesManual
