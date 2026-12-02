@@ -31,7 +31,37 @@ func (s *Service) isEnvTracker(c connections.Conn) bool {
 		strings.EqualFold(strings.TrimRight(c.BaseURL, "/"), s.trackerOrigin())
 }
 
-// personalIssues is the connection bare keys and the tracker app read: the primary one with issues, unless that is the
+func (s *Service) selectIssues(id string) (connections.Conn, error) {
+	if s.cfg.Connections == nil {
+		return connections.Conn{}, connections.ErrNotFound
+	}
+	c, _, err := s.cfg.Connections.Select(connections.Issues, id)
+	return c, err
+}
+
+// strictTask reads only the selected account. Do not serve a previously cached card after a change of access.
+func (s *Service) strictTask(ctx context.Context, id, key string) (*jsvalue.Object, string) {
+	c, err := s.selectIssues(id)
+	switch {
+	case errors.Is(err, connections.ErrAccountRequired):
+		return nil, TaskAccountRequired
+	case errors.Is(err, connections.ErrNotFound), errors.Is(err, connections.ErrUnsupported):
+		return nil, TaskNotFound
+	case err != nil:
+		return nil, TaskTracker
+	}
+	if s.isEnvTracker(c) {
+		if !s.IsTaskKey(key) {
+			return nil, TaskNotFound
+		}
+		t := s.loadTask(ctx, key)
+		return t.task, t.err
+	}
+	t := s.loadConnTask(ctx, c, key)
+	return t.task, t.err
+}
+
+// personalIssues is the legacy connection bare keys and the tracker app read: the primary one with issues, unless that is the
 // deployment's tracker. ok is false when the old reads answer.
 func (s *Service) personalIssues() (connections.Conn, bool) {
 	if s.cfg.Connections == nil {
@@ -391,22 +421,40 @@ func (s *Service) connTaskFor(ctx context.Context, c connections.Conn, key strin
 
 // ── link previews ──
 
-// connLinkTarget is a link a connection claims: an issue or a page of one of the person's instances.
-func (s *Service) connLinkTarget(raw string) *linkTarget {
-	if s.cfg.Connections == nil {
-		return nil
+// connLinkTarget classifies a link without fetching it. In strict mode a known but ambiguous or refused
+// link is claimed with no target: a preview must not read it as the deployment account instead.
+func (s *Service) connLinkTarget(raw string) (*linkTarget, bool) {
+	cs := s.cfg.Connections
+	if cs == nil {
+		return nil, false
 	}
-	c, t, ok := s.cfg.Connections.Resolve(raw)
-	if !ok || !validConnKey(t.Key) {
-		return nil
+	var c connections.Conn
+	var t connections.LinkTarget
+	if s.cfg.StrictConnections {
+		match, candidates, err := cs.MatchLink(raw, "")
+		if match == nil {
+			return nil, err != nil || len(candidates) > 0
+		}
+		c, t = match.Connection, match.Target
+		if c.State == "denied" {
+			return nil, true
+		}
+	} else {
+		var ok bool
+		if c, t, ok = cs.Resolve(raw); !ok {
+			return nil, false
+		}
+	}
+	if !validConnKey(t.Key) {
+		return nil, s.cfg.StrictConnections
 	}
 	switch t.Kind {
 	case "issue":
-		return &linkTarget{kind: "conn-issue", conn: c.ID, key: t.Key}
+		return &linkTarget{kind: "conn-issue", conn: c.ID, key: t.Key}, true
 	case "page":
-		return &linkTarget{kind: "conn-page", conn: c.ID, key: t.Key}
+		return &linkTarget{kind: "conn-page", conn: c.ID, key: t.Key}, true
 	}
-	return nil
+	return nil, false
 }
 
 // connKeyTarget is a bare key of the personal connection.

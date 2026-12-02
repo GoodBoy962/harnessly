@@ -39,6 +39,9 @@ func (svcFake) Link(_ connections.Conn, u *url.URL) (connections.LinkTarget, boo
 	if k, ok := strings.CutPrefix(u.Path, "/browse/"); ok {
 		return connections.LinkTarget{Kind: "issue", Key: k}, true
 	}
+	if k, ok := strings.CutPrefix(u.Path, "/issue/"); ok {
+		return connections.LinkTarget{Kind: "issue", Key: k}, true
+	}
 	if id, ok := strings.CutPrefix(u.Path, "/wiki/pages/"); ok {
 		return connections.LinkTarget{Kind: "page", Key: id}, true
 	}
@@ -372,5 +375,82 @@ func TestTaskCardBareKeyPrefersThePersonsConnection(t *testing.T) {
 	}
 	if code, task := serve(h3.Task, "/task?key=JR-9"); code != 200 || task["title"] != "From the deployment" {
 		t.Fatalf("both, the deployment's key: %d %v", code, task)
+	}
+}
+
+func TestStrictTrackerCardAndFeedDoNotSwitchAccounts(t *testing.T) {
+	setFakeIssues(t, fakeIssues(), nil)
+	cs, personal := connService(t)
+	work, err := cs.Connect(context.Background(), connections.ConnectInput{
+		Detection: connections.Detection{Kind: svcFakeKind, BaseURL: "https://work.example.com",
+			Methods:      []connections.Method{{ID: "pat", Fields: []connections.Field{{ID: connections.FieldToken, Secret: true}}}},
+			Capabilities: []connections.Capability{connections.Issues}},
+		Method: "pat", Cred: connections.Credentials{connections.FieldToken: "t"}, Name: "Work tracker",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := New(Config{Connections: cs, StrictConnections: true, TaskKey: regexp.MustCompile(`^JR-[0-9]+$`)})
+	h := &Handlers{S: s, Session: func(*http.Request) bool { return true }}
+	feed := func() wire.AppFeed { return appOf(t, s.Apps(context.Background(), wire.AppTracker), wire.AppTracker) }
+	if code, out := serve(h.Task, "/task?key=JR-2"); code != 409 || out["error"] != TaskAccountRequired {
+		t.Fatalf("ambiguous card: %d %v", code, out)
+	}
+	if code, out := serve(h.LinkMeta, "/link-meta?key=JR-2"); code != 409 || out["error"] != TaskAccountRequired {
+		t.Fatalf("ambiguous preview: %d %v", code, out)
+	}
+	if a := feed(); a.State != wire.AppOff || a.Reason == nil || *a.Reason != wire.AppAccountRequired || svcFakeCalls != 0 {
+		t.Fatalf("ambiguous feed: %+v; %d provider calls", a, svcFakeCalls)
+	}
+	if _, err := cs.SetPrimary(work.ID); err != nil {
+		t.Fatal(err)
+	}
+	if code, out := serve(h.Task, "/task?key=JR-2"); code != 404 || out["error"] != TaskNotFound || svcFakeCalls != 1 {
+		t.Fatalf("missing on default only: %d %v; %d provider calls", code, out, svcFakeCalls)
+	}
+	if code, out := serve(h.Task, "/task?key=JR-2&conn="+personal.ID); code != 200 || out["connectionId"] != personal.ID || svcFakeCalls != 2 {
+		t.Fatalf("explicit personal card: %d %v; %d provider calls", code, out, svcFakeCalls)
+	}
+	if a := feed(); a.State != wire.AppReady || a.Host == nil || *a.Host != "work.example.com" {
+		t.Fatalf("default feed: %+v", a)
+	}
+	setFakeIssues(t, nil, connections.ErrDenied)
+	if code, out := serve(h.Task, "/task?key=JR-2&conn="+personal.ID); code != 503 || out["error"] != TaskNoToken || svcFakeCalls != 1 {
+		t.Fatalf("do not return a cached card or try a neighbor: %d %v; %d provider calls", code, out, svcFakeCalls)
+	}
+	if a := feed(); a.State != wire.AppFailed || a.Reason == nil || *a.Reason != wire.AppDenied || a.Host == nil || *a.Host != "work.example.com" {
+		t.Fatalf("do not serve cached feed after provider refuses: %+v", a)
+	}
+}
+
+// Hover stays plain until the same-host choice is resolved; it never reads with the first account or falls
+// through to the deployment tracker, even if the deployment recognizes the URL too.
+func TestStrictTrackerPreviewDoesNotGuessAnAccount(t *testing.T) {
+	setFakeIssues(t, fakeIssues(), nil)
+	cs, personal := connService(t)
+	work, err := cs.Connect(context.Background(), connections.ConnectInput{
+		Detection: connections.Detection{Kind: svcFakeKind, BaseURL: personal.BaseURL,
+			Methods:      []connections.Method{{ID: "pat", Fields: []connections.Field{{ID: connections.FieldToken, Secret: true}}}},
+			Capabilities: []connections.Capability{connections.Issues}},
+		Method: "pat", Cred: connections.Credentials{connections.FieldToken: "work"}, Name: "Work tracker",
+	})
+	if err != nil || work.ID == personal.ID {
+		t.Fatalf("second account: %s %v", work.ID, err)
+	}
+	s := New(Config{Connections: cs, StrictConnections: true, TrackerHosts: []string{"jira.test"}, TaskKey: regexp.MustCompile(`^JR-[0-9]+$`)})
+	h := &Handlers{S: s, Session: func(*http.Request) bool { return true }}
+	raw := "https://jira.test/issue/JR-2"
+	if target := s.parseLinkTarget(raw); target == nil || target.kind != "issue" {
+		t.Fatalf("fixture must overlap the deployment link parser: %+v", target)
+	}
+	link := "/link-meta?url=" + url.QueryEscape(raw)
+	if code, out := serve(h.LinkMeta, link); code != 400 || svcFakeCalls != 0 {
+		t.Fatalf("unselected preview: %d %v; %d provider calls", code, out, svcFakeCalls)
+	}
+	if _, err := cs.SetPrimary(work.ID); err != nil {
+		t.Fatal(err)
+	}
+	if code, out := serve(h.LinkMeta, link); code != 200 || out["title"] != "Child" || svcFakeCalls != 1 {
+		t.Fatalf("primary preview: %d %v; %d provider calls", code, out, svcFakeCalls)
 	}
 }

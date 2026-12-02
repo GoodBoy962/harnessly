@@ -4,6 +4,7 @@ import { parseAddress, type IAddress } from '@/next/features/pane/address';
 import { deliveredViewOf } from '@/next/features/pane/delivered-kind';
 import { parseAppTarget } from '@/next/features/app-views/target';
 import type { IPaneRequest, TLegacyKind } from '@/next/features/pane/intents';
+import type { OpenChoice } from '@/next/protocol/v2';
 
 export type TTab =
   | { id: string; kind: 'task'; target: string }
@@ -12,7 +13,7 @@ export type TTab =
   /** The conversation's managed browser, independent of preview tabs. */
   | { id: string; kind: 'agent-browser' }
   /** A website on the person's device; its full URL lives only in this page's memory. */
-  | { id: string; kind: 'device-site'; address: string; externalOnly?: boolean }
+  | { id: string; kind: 'device-site'; address: string; externalOnly?: boolean; accounts?: OpenChoice[] }
   | { id: string; kind: 'machine' }
   | { id: string; kind: 'designly'; design: string | null; page?: string | null; pageAt?: number }
   | { id: string; kind: 'subagent'; focus: string | null }
@@ -98,6 +99,7 @@ export const placeDeviceSite = (
   address: string,
   externalOnly: boolean,
   nextId: () => string,
+  accounts?: OpenChoice[],
 ): IPaneTabs => {
   const have = state.tabs.find((tab) => tab.kind === 'device-site' && tab.address === address);
   const id = have?.id ?? nextId();
@@ -106,6 +108,7 @@ export const placeDeviceSite = (
     kind: 'device-site',
     address,
     externalOnly,
+    ...(accounts?.length ? { accounts } : {}),
   };
   return have ? front(replaced(state, tab), id, false) : added(state, tab, false);
 };

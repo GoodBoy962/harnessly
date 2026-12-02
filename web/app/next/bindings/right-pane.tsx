@@ -1282,7 +1282,13 @@ const PaneBody = (props: IPaneBodyProps) => {
         />
       )}
       {tab?.kind === 'device-site' && (
-        <DeviceSiteView key={tab.id} address={tab.address} externalOnly={tab.externalOnly} />
+        <DeviceSiteView
+          key={tab.id}
+          address={tab.address}
+          externalOnly={tab.externalOnly}
+          accounts={tab.accounts}
+          onOpenTask={props.onOpenTask}
+        />
       )}
       {tab?.kind === 'browser' && (
         <PaneBrowser
@@ -1894,9 +1900,9 @@ export const useRightPane = (
     const config = appConfig();
     const url = config.features['unified-connections'] === true ? deviceSiteOf(ref) : null;
     const device = url && !usesMachinePreview(url, config.standDomain) ? url : null;
-    const showDevice = (externalOnly = false) => {
+    const showDevice = (externalOnly = false, accounts?: OpenTarget['choices']) => {
       setOpen(true);
-      setState((s) => ({ ...s, ...placeDeviceSite(s, ref, externalOnly, nextId) }));
+      setState((s) => ({ ...s, ...placeDeviceSite(s, ref, externalOnly, nextId, accounts) }));
     };
     if (device && !hasNativeLinkCandidate(device, config, changeLinkLabel(ref) !== null)) {
       showDevice();
@@ -1906,6 +1912,10 @@ export const useRightPane = (
     const forMachine = conv.machineId;
     const lookup = device ? nativeLookupRef(device) : ref;
     void loadOpenTarget(conv.machineId, conv.id, lookup, device ? 3000 : undefined).then((res) => {
+      if ('ok' in res && res.value.tab === 'link' && res.value.reason === 'account') {
+        if (shownConv.current === forConv && url) showDevice(true, res.value.choices);
+        return;
+      }
       if (device) {
         const place = 'ok' in res ? res.value : null;
         if (!place || place.tab === 'browser' || (place.tab === 'link' && place.reason === 'embed')) {
