@@ -191,6 +191,8 @@ test('1. the person signs in and lands on the home screen', async () => {
   await expect(page.locator('.hx-composer__input')).toBeVisible();
   await expect(page.locator('.hx-sidebar')).toBeVisible();
   await expect(page.locator('.hx-user__bell .hx-user__dot')).toHaveCSS('opacity', '0');
+  await expect(page).not.toHaveTitle(/^\(\d+\) /);
+  await expect(page.locator('link[rel~="icon"]')).not.toHaveAttribute('data-dot', 'on');
 });
 
 test('2. a first message on the home screen starts a chat the agent answers', async () => {
