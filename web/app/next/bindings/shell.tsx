@@ -168,7 +168,12 @@ import { useWorkingDesigns } from '@/next/bindings/working-designs';
 import { useDesignBound } from '@/next/bindings/design-conv';
 import { designKey } from '@/next/features/designly/design-conv';
 import SiteWait from '@/next/features/designly/site-wait';
-import { useProjectDialog, useProjectSettingsDialog, useResumeDialog } from '@/next/bindings/shell-dialogs';
+import {
+  useProjectDialog,
+  useProjectRenameDialog,
+  useProjectSettingsDialog,
+  useResumeDialog,
+} from '@/next/bindings/shell-dialogs';
 import { useAppUpdate } from '@/next/bindings/use-app-update';
 import { useRelease } from '@/next/bindings/use-release';
 import ReleaseNotice from '@/next/features/update/release-notice';
@@ -1328,6 +1333,7 @@ const Shell = ({ owner }: IShellProps) => {
   };
   const projectDialog = useProjectDialog(model.active, model.personSidebar);
   const projectSettings = useProjectSettingsDialog(model.active, model.personSidebar);
+  const projectRename = useProjectRenameDialog(model.personSidebar, model.projects);
   const resumeDialog = useResumeDialog(model.active, machineName, now, (id) =>
     navigate({ kind: ROUTE.chat, id }),
   );
@@ -1437,6 +1443,7 @@ const Shell = ({ owner }: IShellProps) => {
     onOpenInNewTab: tabs.enabled ? (id: string) => openInNewTab({ kind: ROUTE.chat, id }, true) : undefined,
     onNewProject: projectDialog.show,
     onProjectSettings: projectSettings.show,
+    onRenameProject: projectRename.show,
     onAttachChat:
       currentId !== null && isConvId(currentId)
         ? (id: string) => {
@@ -1565,6 +1572,7 @@ const Shell = ({ owner }: IShellProps) => {
       <KeptAppFrames />
       {projectDialog.dialog}
       {projectSettings.dialog}
+      {projectRename.dialog}
       <AppConfirmHost />
       <AppFilePickHost />
       {resumeDialog.dialog}
