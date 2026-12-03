@@ -20,6 +20,7 @@ import {
 } from '@/next/features/shell/tab-tidy';
 import { draftsStore, emptyDraft } from '@/next/stores/drafts';
 import { t } from '@/next/i18n';
+import { nativeShell, nativeShellNow } from '@/next/lib/native/native';
 import type { ConvId } from '@/next/protocol/v2';
 import { goTo, parseRoute, ROUTE, routePath, useRoute, type TRoute } from '@/next/routes/routes';
 import {
@@ -326,6 +327,7 @@ export const useShellTabs = (byId: ReadonlyMap<string, ITabChat>, enabled: boole
   // so it is asked to).
   useEffect(() => {
     if (!enabled) return;
+    void nativeShell();
     const onKey = (event: KeyboardEvent) => {
       const mod = (event.metaKey || event.ctrlKey) && !event.altKey;
       const key = event.key.toLowerCase();
@@ -340,10 +342,10 @@ export const useShellTabs = (byId: ReadonlyMap<string, ITabChat>, enabled: boole
         newTab();
       } else if (mod && !event.shiftKey && key === 'w') {
         if (closeKeyClosesWindow(now)) {
-          const desktop = (window as { electronAPI?: { closeWindow?: () => Promise<void> } }).electronAPI;
-          if (desktop?.closeWindow) {
+          const native = nativeShellNow();
+          if (native?.has('window.close')) {
             event.preventDefault();
-            void desktop.closeWindow();
+            void native.call('window.close');
           }
           return;
         }

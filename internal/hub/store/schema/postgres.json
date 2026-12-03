@@ -3353,6 +3353,131 @@
         "team_id"
       ]
     },
+    "device_links": {
+      "columns": [
+        {
+          "name": "device_id",
+          "type": "text",
+          "notNull": true
+        },
+        {
+          "name": "owner",
+          "type": "text",
+          "notNull": true
+        },
+        {
+          "name": "addr",
+          "type": "text",
+          "notNull": true
+        },
+        {
+          "name": "fence",
+          "type": "bigint",
+          "notNull": true
+        },
+        {
+          "name": "lease_until",
+          "type": "bigint",
+          "notNull": true
+        },
+        {
+          "name": "updated_at",
+          "type": "bigint",
+          "notNull": true
+        }
+      ],
+      "primaryKey": [
+        "device_id"
+      ],
+      "indexes": [
+        {
+          "name": "device_links_lease",
+          "columns": [
+            "lease_until"
+          ]
+        }
+      ]
+    },
+    "devices": {
+      "columns": [
+        {
+          "name": "id",
+          "type": "text",
+          "notNull": true
+        },
+        {
+          "name": "user_id",
+          "type": "text",
+          "notNull": true
+        },
+        {
+          "name": "name",
+          "type": "text",
+          "notNull": true
+        },
+        {
+          "name": "os",
+          "type": "text",
+          "notNull": true
+        },
+        {
+          "name": "arch",
+          "type": "text",
+          "notNull": true
+        },
+        {
+          "name": "public_key",
+          "type": "text",
+          "notNull": true
+        },
+        {
+          "name": "shell_version",
+          "type": "text",
+          "notNull": true
+        },
+        {
+          "name": "grants",
+          "type": "text",
+          "notNull": true
+        },
+        {
+          "name": "revoked_grants",
+          "type": "text",
+          "notNull": true
+        },
+        {
+          "name": "created_at",
+          "type": "bigint",
+          "notNull": true
+        },
+        {
+          "name": "last_seen_at",
+          "type": "bigint",
+          "notNull": true
+        },
+        {
+          "name": "revoked_at",
+          "type": "bigint"
+        }
+      ],
+      "primaryKey": [
+        "id"
+      ],
+      "indexes": [
+        {
+          "name": "devices_user",
+          "columns": [
+            "user_id"
+          ]
+        },
+        {
+          "unique": true,
+          "columns": [
+            "public_key"
+          ]
+        }
+      ]
+    },
     "doc_comment_mentions": {
       "columns": [
         {

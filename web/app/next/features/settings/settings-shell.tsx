@@ -78,6 +78,8 @@ interface ISettingsShellProps {
   lead?: string;
   /** Custom page title override (e.g., machine name or provider name). */
   title?: string;
+  /** Hide the top title when the sub-page renders its own rich header (e.g. VM detail page, board #139). */
+  hideTitle?: boolean;
   hidden?: readonly SettingsSection[];
   changed?: readonly SettingsSection[];
   /** Collapsible sub-items under Models (agents, connected API providers, + Add model, Background tasks). */
@@ -101,6 +103,7 @@ const SettingsShell = ({
   pageOpen,
   lead = '',
   title,
+  hideTitle = false,
   hidden = [],
   changed = [],
   modelKids = [],
@@ -136,6 +139,26 @@ const SettingsShell = ({
   }, [section, item]);
 
   const hasIsland = Boolean(island);
+  useEffect(() => {
+    if (!onLeave) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey) return;
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      if (document.querySelector('[role="dialog"], [role="menu"], [role="listbox"]')) return;
+      onLeave();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [onLeave]);
   useEffect(() => {
     const set = root.current;
     const el = isle.current;
@@ -325,20 +348,22 @@ const SettingsShell = ({
 
       <div className="hx-set__page" ref={page}>
         <div key={`${section}:${item ?? ''}`} className="hx-set__page-in" data-sec={section}>
-          <div className="hx-set__head">
-            <button
-              type="button"
-              className="hx-head-btn hx-set__back"
-              aria-label={t('next.settings.back')}
-              onClick={onBack}
-            >
-              <Icon name="chevron-left" />
-            </button>
-            <div className="hx-set__titles">
-              <h2 className="hx-set__title">{pageTitle}</h2>
-              {lead && <p className="hx-set__lead">{lead}</p>}
+          {!hideTitle && (
+            <div className="hx-set__head">
+              <button
+                type="button"
+                className="hx-head-btn hx-set__back"
+                aria-label={t('next.settings.back')}
+                onClick={onBack}
+              >
+                <Icon name="chevron-left" />
+              </button>
+              <div className="hx-set__titles">
+                <h2 className="hx-set__title">{pageTitle}</h2>
+                {lead && <p className="hx-set__lead">{lead}</p>}
+              </div>
             </div>
-          </div>
+          )}
           {children}
         </div>
       </div>

@@ -11,7 +11,7 @@ import { choiceKey, launchPrompt, toggleChoice } from '@/next/features/composer/
 import { createConversation, setConversationApps, type NewConversation } from '@/next/commands';
 import { failureText } from '@/next/bindings/outcome';
 import type { OpFailure } from '@/next/stores/ops';
-import { useAgentLimits } from '@/next/bindings/use-limits';
+import { useAgentLimits, useMachineLimits } from '@/next/bindings/use-limits';
 import { useProviderAccounts } from '@/next/bindings/use-provider-accounts';
 import { limitsOwnerOf } from '@/next/features/limits/model';
 import { useUploads } from '@/next/bindings/use-uploads';
@@ -205,6 +205,7 @@ const HomeComposer = ({
     onPick(next);
   };
   const limits = useAgentLimits(machine, limitsOwnerOf(choice));
+  const allLimits = useMachineLimits(machine);
   const accounts = useProviderAccounts({
     provider: choice?.provider ?? null,
     profile: choice?.profile ?? null,
@@ -554,6 +555,7 @@ const HomeComposer = ({
                     multi,
                     machine: machines,
                     accounts,
+                    allLimits,
                     extra: gptExtra,
                   }
                 : null

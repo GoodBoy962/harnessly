@@ -154,17 +154,17 @@ func TestJiraYouTrackLinearRedmineYandexWrite(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/api/admin/projects":
-			_, _ = w.Write([]byte(`[{"id":"0-1","shortName":"DEMO","name":"Demo"}]`))
+			_, _ = w.Write([]byte(`[{"id":"0-1","shortName":"HRN","name":"Harnessly"}]`))
 		case r.Method == http.MethodPost && r.URL.Path == "/api/issues":
-			_, _ = w.Write([]byte(`{"id":"2-1","idReadable":"DEMO-99","summary":"YT","project":{"shortName":"DEMO"}}`))
-		case r.Method == http.MethodPost && r.URL.Path == "/api/issues/DEMO-99":
-			_, _ = w.Write([]byte(`{"id":"2-1","idReadable":"DEMO-99","summary":"YT2","project":{"shortName":"DEMO"}}`))
+			_, _ = w.Write([]byte(`{"id":"2-1","idReadable":"HRN-99","summary":"YT","project":{"shortName":"HRN"}}`))
+		case r.Method == http.MethodPost && r.URL.Path == "/api/issues/HRN-99":
+			_, _ = w.Write([]byte(`{"id":"2-1","idReadable":"HRN-99","summary":"YT2","project":{"shortName":"HRN"}}`))
 		case r.Method == http.MethodPost && r.URL.Path == "/api/commands":
 			w.WriteHeader(http.StatusOK)
 			_, _ = w.Write([]byte(`{}`))
-		case r.Method == http.MethodGet && r.URL.Path == "/api/issues/DEMO-99":
-			_, _ = w.Write([]byte(`{"id":"2-1","idReadable":"DEMO-99","summary":"YT2","project":{"shortName":"DEMO"}}`))
-		case r.Method == http.MethodPost && r.URL.Path == "/api/issues/DEMO-99/comments":
+		case r.Method == http.MethodGet && r.URL.Path == "/api/issues/HRN-99":
+			_, _ = w.Write([]byte(`{"id":"2-1","idReadable":"HRN-99","summary":"YT2","project":{"shortName":"HRN"}}`))
+		case r.Method == http.MethodPost && r.URL.Path == "/api/issues/HRN-99/comments":
 			_, _ = w.Write([]byte(`{"id":"4-1","text":"done","created":1764756000000}`))
 		default:
 			http.NotFound(w, r)
@@ -172,13 +172,13 @@ func TestJiraYouTrackLinearRedmineYandexWrite(t *testing.T) {
 	}))
 	defer ytSrv.Close()
 	yt := ProviderOf(YouTrack).Open(Conn{Kind: YouTrack, BaseURL: ytSrv.URL}, Credentials{FieldToken: "perm:x"}, newTestHTTP(ytSrv)).(IssueWriter)
-	if iss, err := yt.CreateIssue(ctx, IssueCreate{Project: "DEMO", Title: "YT"}); err != nil || iss.Key != "DEMO-99" {
+	if iss, err := yt.CreateIssue(ctx, IssueCreate{Project: "HRN", Title: "YT"}); err != nil || iss.Key != "HRN-99" {
 		t.Fatalf("youtrack create: %+v %v", iss, err)
 	}
-	if iss, err := yt.UpdateIssue(ctx, "DEMO-99", IssueUpdate{Title: strPtr("YT2"), Status: strPtr("Done")}); err != nil || iss.Title != "YT2" {
+	if iss, err := yt.UpdateIssue(ctx, "HRN-99", IssueUpdate{Title: strPtr("YT2"), Status: strPtr("Done")}); err != nil || iss.Title != "YT2" {
 		t.Fatalf("youtrack update: %+v %v", iss, err)
 	}
-	if cm, err := yt.CommentIssue(ctx, "DEMO-99", "done"); err != nil || cm.ID != "4-1" {
+	if cm, err := yt.CommentIssue(ctx, "HRN-99", "done"); err != nil || cm.ID != "4-1" {
 		t.Fatalf("youtrack comment: %+v %v", cm, err)
 	}
 
@@ -251,16 +251,16 @@ func TestJiraYouTrackLinearRedmineYandexWrite(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		switch {
 		case r.Method == http.MethodPost && r.URL.Path == "/v2/issues":
-			_, _ = w.Write([]byte(`{"id":"1","key":"QUE-7","summary":"YA","status":{"key":"open","display":"Open"}}`))
-		case r.Method == http.MethodPatch && r.URL.Path == "/v2/issues/QUE-7":
-			_, _ = w.Write([]byte(`{"id":"1","key":"QUE-7","summary":"YA2","status":{"key":"open","display":"Open"}}`))
-		case r.Method == http.MethodGet && r.URL.Path == "/v2/issues/QUE-7/transitions":
+			_, _ = w.Write([]byte(`{"id":"1","key":"OPS-7","summary":"YA","status":{"key":"open","display":"Open"}}`))
+		case r.Method == http.MethodPatch && r.URL.Path == "/v2/issues/OPS-7":
+			_, _ = w.Write([]byte(`{"id":"1","key":"OPS-7","summary":"YA2","status":{"key":"open","display":"Open"}}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/v2/issues/OPS-7/transitions":
 			_, _ = w.Write([]byte(`[{"id":"close","display":"Close","to":{"key":"closed","display":"Closed"}}]`))
-		case r.Method == http.MethodPost && r.URL.Path == "/v2/issues/QUE-7/transitions/close/_execute":
+		case r.Method == http.MethodPost && r.URL.Path == "/v2/issues/OPS-7/transitions/close/_execute":
 			_, _ = w.Write([]byte(`[]`))
-		case r.Method == http.MethodGet && r.URL.Path == "/v2/issues/QUE-7":
-			_, _ = w.Write([]byte(`{"id":"1","key":"QUE-7","summary":"YA2","status":{"key":"closed","display":"Closed"}}`))
-		case r.Method == http.MethodPost && r.URL.Path == "/v2/issues/QUE-7/comments":
+		case r.Method == http.MethodGet && r.URL.Path == "/v2/issues/OPS-7":
+			_, _ = w.Write([]byte(`{"id":"1","key":"OPS-7","summary":"YA2","status":{"key":"closed","display":"Closed"}}`))
+		case r.Method == http.MethodPost && r.URL.Path == "/v2/issues/OPS-7/comments":
 			_, _ = w.Write([]byte(`{"id":3,"text":"ok","createdAt":"2026-12-03T10:00:00Z"}`))
 		default:
 			http.NotFound(w, r)
@@ -268,13 +268,13 @@ func TestJiraYouTrackLinearRedmineYandexWrite(t *testing.T) {
 	}))
 	defer yaSrv.Close()
 	ya := ProviderOf(YandexTracker).Open(Conn{Kind: YandexTracker, BaseURL: "https://tracker.yandex.ru", APIURL: yaSrv.URL}, Credentials{FieldToken: "t", FieldOrg: "1"}, newTestHTTP(yaSrv)).(IssueWriter)
-	if iss, err := ya.CreateIssue(ctx, IssueCreate{Project: "QUE", Title: "YA"}); err != nil || iss.Key != "QUE-7" {
+	if iss, err := ya.CreateIssue(ctx, IssueCreate{Project: "OPS", Title: "YA"}); err != nil || iss.Key != "OPS-7" {
 		t.Fatalf("yandex create: %+v %v", iss, err)
 	}
-	if iss, err := ya.UpdateIssue(ctx, "QUE-7", IssueUpdate{Title: strPtr("YA2"), Status: strPtr("Closed")}); err != nil || iss.Status.Category != Done {
+	if iss, err := ya.UpdateIssue(ctx, "OPS-7", IssueUpdate{Title: strPtr("YA2"), Status: strPtr("Closed")}); err != nil || iss.Status.Category != Done {
 		t.Fatalf("yandex update: %+v %v", iss, err)
 	}
-	if cm, err := ya.CommentIssue(ctx, "QUE-7", "ok"); err != nil || cm.ID != "3" {
+	if cm, err := ya.CommentIssue(ctx, "OPS-7", "ok"); err != nil || cm.ID != "3" {
 		t.Fatalf("yandex comment: %+v %v", cm, err)
 	}
 }

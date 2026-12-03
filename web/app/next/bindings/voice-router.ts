@@ -75,7 +75,7 @@ const PAGES: readonly [string, string][] = [
   ['settings', 'Настройки / Settings'],
   ['tasks', 'Задачи и MR / Tasks and merge requests'],
   ['apps', 'Приложения / Apps'],
-  ['designly', 'Sinopia Design, дизайн / Design'],
+  ['designly', 'Sinopia Studio, студия, дизайн / Studio, Design'],
   ['manage', 'Управление / Manage'],
   ['stats', 'Статистика / Stats'],
   ['efficiency', 'Эффективность / Efficiency'],

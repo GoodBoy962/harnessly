@@ -5,7 +5,7 @@ import (
 	"testing"
 )
 
-// Catalog MCP entries must not default to read-only or hardcode read-only flags.
+// catalog MCP entries must not default to read-only or hardcode read-only flags.
 func TestCatalogNoReadOnlyDefaults(t *testing.T) {
 	for _, entry := range catalog {
 		if slices.Contains(entry.Command, "--read-only") {

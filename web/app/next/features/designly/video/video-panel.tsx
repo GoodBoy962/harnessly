@@ -10,6 +10,7 @@ import {
   type ReactNode,
 } from 'react';
 import { PANEL_DROP, panelDrop, panelFollow } from '@/next/features/designly/deck/panel-sheet';
+import { usePanelDrag } from '@/next/features/designly/deck/panel-drag';
 import { DECK_PANEL, type TDeckPanelMode } from '@/next/features/designly/deck/types';
 import type { ISiteStage } from '@/next/features/designly/site-view';
 import { t } from '@/next/i18n';
@@ -109,6 +110,7 @@ const VideoPanel = ({
   const shown = usePresence(mode === DECK_PANEL.off ? null : mode, phone ? SHEET_EXIT_MS : EXIT_MS);
   const [panel, setPanel] = useState<HTMLElement | null>(null);
   const sheet = useSheetGrab(panel, () => onMode(DECK_PANEL.off));
+  const drag = usePanelDrag({ panel, mode, phone, onMode });
 
   const chip = shown.value !== null && tab === VIDEO_TAB.chat ? context : null;
   const label = chip?.label ?? null;
@@ -133,11 +135,12 @@ const VideoPanel = ({
       className="hx-deck-panel hx-video-panel"
       data-closing={closing ? '1' : '0'}
       data-tall={sheet.tall ? '1' : '0'}
-      data-drag={sheet.dragging ? '1' : '0'}
+      data-drag={sheet.dragging || drag.dragging ? '1' : '0'}
       aria-label={t('next.video.shell.panelLabel')}
     >
       <div className="hx-deck-pgrab" aria-label={t('next.video.shell.grab')} {...sheet.grab} />
-      <div className="hx-deck-ph">
+      <div className="hx-deck-ph" {...drag.head}>
+        {!phone && <span className="hx-deck-pgrip" aria-hidden="true" />}
         <div className="hx-deck-seg" role="tablist" aria-label={t('next.video.shell.panelLabel')}>
           {TABS.map(({ id, key }) => (
             <button
@@ -201,6 +204,12 @@ const VideoPanel = ({
           {comments}
         </div>
       )}
+      {!phone && !floating && (
+        <div className="hx-deck-psplit" aria-hidden="true" {...drag.split}>
+          <span />
+        </div>
+      )}
+      {!phone && floating && <div className="hx-deck-pres" aria-hidden="true" {...drag.corner} />}
     </section>
   );
 };

@@ -743,9 +743,15 @@
   "next.settings.models.resetDay": "Day",
   "next.settings.models.resetWeek": "Week",
   "next.settings.models.resetMonth": "Month",
+  "next.settings.models.resetAt": "at",
+  "next.settings.models.resetDayOfMonthAt": "at",
   "next.settings.models.resetRestore": "reset to 03:00",
   "next.settings.models.bgWork": "Background tasks",
+  "next.settings.models.bgWorkFoot": "“As now” uses the chat agent. With a dedicated model, it runs without spending subscription limits.",
   "next.settings.models.moreBg": "All background tasks",
+  "next.settings.speech.title": "Voice & media",
+  "next.settings.smart.asNow": "As now",
+  "next.settings.smart.off": "Off",
   "next.settings.agent.howItWorks": "How it works",
   "next.settings.agent.advanced": "Advanced",
   "next.settings.agent.advancedSub": "fallback, proxy, rules, env, security",
@@ -780,5 +786,10 @@
   "next.settings.more.chrome": "If Chrome fails to start",
   "next.settings.more.help": "Help",
   "next.settings.more.account": "Account",
-  "next.settings.more.open": "Open"
+  "next.settings.more.open": "Open",
+  "next.settings.install": "Install",
+  "next.settings.installing": "Installing…",
+  "next.settings.installed": "Installed",
+  "next.settings.agent.missing": "CLI is not installed on this machine",
+  "next.settings.installCopied": "Admin rights required — command copied"
 }

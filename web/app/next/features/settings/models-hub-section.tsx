@@ -3,7 +3,7 @@
 // «Сброс лимитов» (Day / Week / Month with icons & clean 24h HH:MM inputs, persisted in Hub PersonSettings),
 // and «Кто делает фоновую работу» (inline quick summary of active background features + link to all).
 import { useState } from 'react';
-import { Group } from '@/next/features/settings/rows';
+import { Group, SetButton } from '@/next/features/settings/rows';
 import { t } from '@/next/i18n';
 import type { MachineAgent, Provider } from '@/next/protocol/v2';
 import { DEFAULT_LIMIT_RESET, type LimitResetSettings } from '@/next/stores/me';
@@ -27,6 +27,8 @@ export interface IConnectedModelRow {
   status: string;
   agent?: string;
   icon?: string;
+  installing?: boolean;
+  onInstall?: () => void;
   onOpen: () => void;
 }
 
@@ -183,77 +185,126 @@ const ModelsHubSection = ({
     prefs.monthDay !== DEFAULT_LIMIT_RESET.monthDay ||
     prefs.monthTime !== DEFAULT_LIMIT_RESET.monthTime;
 
-  const byCat = (cat: IModelCatalogTile['category']) => tiles.filter((tile) => tile.category === cat);
   const topBg = bgFeatures.slice(0, 2);
   const moreBgCount = Math.max(0, bgFeatures.length - topBg.length);
+  const bgIconOf = (id: string): string => {
+    if (id === 'summaries' || id.includes('summary')) return 'message-square-text';
+    if (id.includes('settings') || id.includes('helper')) return 'sparkles';
+    return 'zap';
+  };
+
+  const resetFoot = (
+    <>
+      {t('next.settings.models.limitResetNote')}
+      {anyChanged && (
+        <>
+          {' · '}
+          <button
+            type="button"
+            className="hx-set__rs-reset"
+            onClick={() => {
+              if (dayStartHour !== 3) onDayStartHour(3);
+              onLimitReset(DEFAULT_LIMIT_RESET);
+            }}
+          >
+            {t('next.settings.models.resetRestore')}
+          </button>
+        </>
+      )}
+    </>
+  );
 
   return (
     <>
       <Group title={t('next.settings.models.connected')}>
-        {connected.map((row) => (
-          <button key={row.id} type="button" className="hx-set__row hx-set__rowgo" onClick={row.onOpen}>
-            <span className="hx-set__pm2-lg">
-              {row.agent ? (
-                <i className="hx-agent" data-agent={row.agent} aria-hidden="true" />
-              ) : (
-                <Icon name={row.icon ?? 'cpu'} size="sm" />
-              )}
-            </span>
-            <div className="hx-set__row-text">
-              <span className="hx-set__row-label">{row.label}</span>
-              <span className="hx-set__row-hint">{row.summary}</span>
-            </div>
-            <span className="hx-set__rowgo-meta">
-              {row.status && (
-                <span className="hx-set__st" data-tone={row.tone}>
-                  <i />
-                  {row.status}
-                </span>
-              )}
-              <Icon name="chevron-right" size="sm" />
-            </span>
-          </button>
-        ))}
+        {connected.map((row) => {
+          const inner = (
+            <>
+              <span className="hx-set__pm2-lg">
+                {row.agent ? (
+                  <i className="hx-agent" data-agent={row.agent} aria-hidden="true" />
+                ) : (
+                  <Icon name={row.icon ?? 'cpu'} size="sm" />
+                )}
+              </span>
+              <div className="hx-set__row-text">
+                <span className="hx-set__row-label">{row.label}</span>
+                <span className="hx-set__row-hint">{row.summary}</span>
+              </div>
+              <span className="hx-set__rowgo-meta">
+                {row.onInstall ? (
+                  <span onClick={(e) => e.stopPropagation()} onKeyDown={(e) => e.stopPropagation()}>
+                    <SetButton
+                      tone="primary"
+                      icon="download"
+                      busy={row.installing}
+                      onClick={() => row.onInstall?.()}
+                    >
+                      {row.installing ? t('next.settings.installing') : t('next.settings.install')}
+                    </SetButton>
+                  </span>
+                ) : (
+                  row.status && (
+                    <span className="hx-set__st" data-tone={row.tone}>
+                      <i />
+                      {row.status}
+                    </span>
+                  )
+                )}
+                <Icon name="chevron-right" size="sm" />
+              </span>
+            </>
+          );
+          if (row.onInstall) {
+            return (
+              <div
+                key={row.id}
+                role="button"
+                tabIndex={0}
+                className="hx-set__row hx-set__rowgo"
+                onClick={row.onOpen}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    row.onOpen();
+                  }
+                }}
+              >
+                {inner}
+              </div>
+            );
+          }
+          return (
+            <button key={row.id} type="button" className="hx-set__row hx-set__rowgo" onClick={row.onOpen}>
+              {inner}
+            </button>
+          );
+        })}
       </Group>
 
       <div className="hx-set__group" id="hx-settings-add-model">
         <div className="hx-set__group-title">{t('next.settings.models.addTitle')}</div>
-        {(['providers', 'media', 'own'] as const).map((cat) => {
-          const list = byCat(cat);
-          if (list.length === 0) return null;
-          const catKey =
-            cat === 'providers'
-              ? 'next.settings.models.catProviders'
-              : cat === 'media'
-                ? 'next.settings.models.catVoiceMedia'
-                : 'next.settings.models.catOwn';
-          return (
-            <div key={cat}>
-              <div className="hx-set__cat-t">{t(catKey)}</div>
-              <div className="hx-set__pgrid">
-                {list.map((tile) => (
-                  <button key={tile.id} type="button" className="hx-set__pm2" onClick={tile.onOpen}>
-                    <span className="hx-set__pm2-lg">
-                      {tile.agent ? (
-                        <i className="hx-agent" data-agent={tile.agent} aria-hidden="true" />
-                      ) : (
-                        <Icon name={tile.icon ?? 'sparkles'} size="sm" />
-                      )}
-                    </span>
-                    <span className="hx-set__pm2-n">{tile.label}</span>
-                    {tile.connected && <span className="hx-set__pm2-on" aria-hidden="true" />}
-                    <span className="hx-set__pm2-sp" />
-                    <Icon name="arrow-right" size="sm" className="hx-set__pm2-go" />
-                  </button>
-                ))}
-              </div>
-            </div>
-          );
-        })}
+        <div className="hx-set__pgrid">
+          {tiles.map((tile) => (
+            <button key={tile.id} type="button" className="hx-set__pm2" onClick={tile.onOpen}>
+              <span className="hx-set__pm2-lg">
+                {tile.agent ? (
+                  <i className="hx-agent" data-agent={tile.agent} aria-hidden="true" />
+                ) : (
+                  <Icon name={tile.icon ?? 'sparkles'} size="sm" />
+                )}
+              </span>
+              <span className="hx-set__pm2-n">{tile.label}</span>
+              {tile.connected && <span className="hx-set__pm2-on" aria-hidden="true" />}
+              <span className="hx-set__pm2-sp" />
+              <Icon name="arrow-right" size="sm" className="hx-set__pm2-go" />
+            </button>
+          ))}
+        </div>
       </div>
 
-      <Group title={t('next.settings.models.limitReset')}>
-        <div className="hx-set__row">
+      <Group title={t('next.settings.models.limitReset')} foot={resetFoot}>
+        <div className="hx-set__row hx-set__rsr">
           <span className="hx-set__pm2-lg">
             <Icon name="clock" size="sm" />
           </span>
@@ -262,6 +313,7 @@ const ModelsHubSection = ({
             <span className="hx-set__row-hint">{`Каждый день в ${dayTime}`}</span>
           </div>
           <div className="hx-set__rs-ctl">
+            <span className="hx-set__rs-at">{t('next.settings.models.resetAt')}</span>
             <Time24Input
               value={dayTime}
               disabled={dayStartBusy}
@@ -275,7 +327,7 @@ const ModelsHubSection = ({
           </div>
         </div>
 
-        <div className="hx-set__row">
+        <div className="hx-set__row hx-set__rsr">
           <span className="hx-set__pm2-lg">
             <Icon name="history" size="sm" />
           </span>
@@ -284,7 +336,11 @@ const ModelsHubSection = ({
             <span className="hx-set__row-hint">{`${WEEKDAYS[prefs.weekDay]} в ${prefs.weekTime}`}</span>
           </div>
           <div className="hx-set__rs-ctl">
-            <div className="hx-set__seg" role="radiogroup" aria-label={t('next.settings.models.resetWeek')}>
+            <div
+              className="hx-set__seg hx-set__rs-wd"
+              role="radiogroup"
+              aria-label={t('next.settings.models.resetWeek')}
+            >
               {WEEKDAYS.map((day, idx) => (
                 <button
                   key={day}
@@ -299,6 +355,7 @@ const ModelsHubSection = ({
                 </button>
               ))}
             </div>
+            <span className="hx-set__rs-at">{t('next.settings.models.resetAt')}</span>
             <Time24Input
               value={prefs.weekTime}
               disabled={limitResetBusy}
@@ -308,7 +365,7 @@ const ModelsHubSection = ({
           </div>
         </div>
 
-        <div className="hx-set__row">
+        <div className="hx-set__row hx-set__rsr">
           <span className="hx-set__pm2-lg">
             <Icon name="rotate-ccw" size="sm" />
           </span>
@@ -317,25 +374,26 @@ const ModelsHubSection = ({
             <span className="hx-set__row-hint">{`${prefs.monthDay}-го числа в ${prefs.monthTime}`}</span>
           </div>
           <div className="hx-set__rs-ctl">
-            <div className="hx-set__rs-cnt">
+            <div className="hx-set__rs-stp">
               <button
                 type="button"
                 aria-label="-"
                 disabled={limitResetBusy}
                 onClick={() => patchPrefs({ monthDay: prefs.monthDay <= 1 ? 31 : prefs.monthDay - 1 })}
               >
-                −
+                <Icon name="minus" size="sm" />
               </button>
-              <span>{prefs.monthDay}</span>
+              <b>{prefs.monthDay}</b>
               <button
                 type="button"
                 aria-label="+"
                 disabled={limitResetBusy}
                 onClick={() => patchPrefs({ monthDay: prefs.monthDay >= 31 ? 1 : prefs.monthDay + 1 })}
               >
-                +
+                <Icon name="plus" size="sm" />
               </button>
             </div>
+            <span className="hx-set__rs-at">{t('next.settings.models.resetDayOfMonthAt')}</span>
             <Time24Input
               value={prefs.monthTime}
               disabled={limitResetBusy}
@@ -345,28 +403,13 @@ const ModelsHubSection = ({
           </div>
         </div>
       </Group>
-      <div className="hx-set__foot" style={{ marginTop: -12, marginBottom: 22 }}>
-        {t('next.settings.models.limitResetNote')}
-        {anyChanged && (
-          <>
-            {' · '}
-            <button
-              type="button"
-              className="hx-set__rs-reset"
-              onClick={() => {
-                if (dayStartHour !== 3) onDayStartHour(3);
-                onLimitReset(DEFAULT_LIMIT_RESET);
-              }}
-            >
-              {t('next.settings.models.resetRestore')}
-            </button>
-          </>
-        )}
-      </div>
 
-      <Group title={t('next.settings.models.bgWork')}>
+      <Group title={t('next.settings.models.bgWork')} foot={t('next.settings.models.bgWorkFoot')}>
         {topBg.map((f) => (
           <button key={f.id} type="button" className="hx-set__row hx-set__rowgo" onClick={onOpenSmart}>
+            <span className="hx-set__pm2-lg">
+              <Icon name={bgIconOf(f.id)} size="sm" />
+            </span>
             <div className="hx-set__row-text">
               <span className="hx-set__row-label">{f.title}</span>
               <span className="hx-set__row-hint">{f.description}</span>

@@ -414,7 +414,7 @@ func (c DesignlyChat) Validate() error {
 }
 
 // DesignlyFromHTML is the body of POST /api/v2/designly/from-html: a mockup of conversation Conv's feed (an ```html
-// answer) continued in Sinopia Design. Project is the design open beside the chat, if one is; Title the
+// answer) continued in Sinopia Studio. Project is the design open beside the chat, if one is; Title the
 // mockup's heading or the answer's first line.
 type DesignlyFromHTML struct {
 	Conv    string `json:"conv"`

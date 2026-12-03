@@ -9,6 +9,9 @@ import MorePage from '@/next/features/settings/more-page';
 import VoiceLiveSettings from '@/next/features/voice-live/settings';
 import { PeersPage } from '@/next/bindings/settings-peers';
 import { DesignPage } from '@/next/bindings/settings-design';
+import { useMachineInstall } from '@/next/bindings/use-machine-install';
+import { fetchEngine } from '@/next/features/designly/api';
+import { patchBundleDesign } from '@/next/stores/settings-bundle';
 import { PluginsPage } from '@/next/bindings/settings-plugins';
 import { ChromeSandboxGroup } from '@/next/bindings/settings-browser';
 import { ExtensionsPage } from '@/next/features/app-views/slot-pages';
@@ -55,6 +58,7 @@ import { bootNext, shutdownNext } from '@/next/boot';
 import { appConfig, saveLanguage, type TLanguage } from '@/platform/config';
 import { offeredLanguages } from '@/platform/languages';
 import { hasFeature, useMachineLoad, useMachines } from '@/next/stores/machines';
+import { hub } from '@/next/core/realtime/hub';
 import { useDeadline } from '@/next/ui/use-deadline';
 import {
   DEFAULT_SETTINGS,
@@ -255,7 +259,7 @@ const useBaseSkipped = (machine: MachineId) => {
 };
 
 /** «Оформление»: the theme and the palette are this browser's, the text size is the person's (pessimistic). */
-/** The menu's items the settings page lists: what the sidebar of the new interface has, Sinopia Design included. */
+/** The menu's items the settings page lists: what the sidebar of the new interface has, Sinopia Studio included. */
 const NAV_ENTRIES: readonly { key: TNavItem; icon: string; label: () => string }[] = [
   { key: NAV_ITEM.newChat, icon: 'square-pen', label: () => t('next.sidebar.newChat') },
   { key: NAV_ITEM.search, icon: 'search', label: () => t('next.sidebar.search') },
@@ -337,6 +341,18 @@ export const GeneralPage = ({ machine, name, pending, changes }: IGeneralPagePro
   const update = useUpdateInfo(machine);
   const machineChecks = useMachineChecks(machine);
   const baseSkipped = useBaseSkipped(machine);
+  const installer = useMachineInstall(machine);
+  const installingIds = new Set([
+    ...installer.installing,
+    ...(machineChecks.fixing ? [machineChecks.fixing] : []),
+  ]);
+  const onInstallItem = (id: string, fallbackCommand?: string) => {
+    if (!id.startsWith('install:')) {
+      void machineChecks.fix(id);
+      return;
+    }
+    void installer.install(id, { fallbackCommand });
+  };
   const settings = me.k === 'ready' ? me.me.settings : DEFAULT_SETTINGS;
   const email = me.k === 'ready' ? me.me.email : null;
   const { run, pending: waiting } = pending;
@@ -402,8 +418,10 @@ export const GeneralPage = ({ machine, name, pending, changes }: IGeneralPagePro
           <ChecksGroup
             checks={machineChecks.checks}
             fixing={machineChecks.fixing}
+            installingIds={installingIds}
             onCopy={machineChecks.copy}
             onFix={(id) => void machineChecks.fix(id)}
+            onInstall={onInstallItem}
           />
           <BaseSkipped
             items={baseSkipped.items}
@@ -574,12 +592,32 @@ const HostDetailBinding = ({
 }) => {
   const bundle = useSettingsBundle(targetMachine);
   const load = useMachineLoad(targetMachine) ?? null;
+  useEffect(() => hub.watchLoad(targetMachine), [targetMachine]);
   const machineChecks = useMachineChecks(targetMachine);
   const baseSkipped = useBaseSkipped(targetMachine);
+  const installer = useMachineInstall(targetMachine);
   const fixAll = async () => {
     const fixable = machineChecks.checks.filter((c) => !c.ok && c.fixable);
     for (const c of fixable) await machineChecks.fix(c.id);
   };
+  const onInstallItem = (id: string, fallbackCommand?: string) => {
+    if (!id.startsWith('install:')) {
+      void machineChecks.fix(id);
+      return;
+    }
+    void installer.install(id, {
+      fallbackCommand,
+      onDone: () => {
+        void fetchEngine(targetMachine)
+          .then((eng) => patchBundleDesign(targetMachine, eng))
+          .catch(() => undefined);
+      },
+    });
+  };
+  const installingIds = new Set([
+    ...installer.installing,
+    ...(machineChecks.fixing ? [machineChecks.fixing] : []),
+  ]);
   const designEngine = bundle?.designEngine ?? null;
   return (
     <HostDetailPage
@@ -593,13 +631,18 @@ const HostDetailBinding = ({
       onMakeMain={onMakeMain}
       onFixAll={() => void fixAll()}
       onOpenAgent={onOpenAgent}
+      installingIds={installingIds}
+      onInstallItem={onInstallItem}
+      onCopyCommand={machineChecks.copy}
       checksView={
         <>
           <ChecksGroup
             checks={machineChecks.checks}
             fixing={machineChecks.fixing}
+            installingIds={installingIds}
             onCopy={machineChecks.copy}
             onFix={(id) => void machineChecks.fix(id)}
+            onInstall={onInstallItem}
           />
           <BaseSkipped
             items={baseSkipped.items}

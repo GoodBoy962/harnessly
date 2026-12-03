@@ -501,7 +501,13 @@ func build(cfg gate.Config) (*runtimeGate, error) {
 	d.BrowserTools = &browsertools.Service{Manager: agentBrowser, Access: browserAccess}
 	configureBrowserSecrets(d, ref.c)
 	f.Add(agentBrowserLoginRoutes(d, browserAccess)...)
+	f.Add(agentBrowserDesktopRoutes(d, browserAccess)...)
 	ref.c.v2d = &d
+	d.RefreshMachine = func() {
+		if v := ref.c.v2.Load(); v != nil && v.machine != nil {
+			go v.machine.refresh()
+		}
+	}
 	f.Add(agentBrowserProfileRoutes(d, browserAccess, func(id string) bool {
 		v := ref.c.v2.Load()
 		if v == nil {
@@ -566,6 +572,7 @@ func build(cfg gate.Config) (*runtimeGate, error) {
 	f.Add(builderRoutes(d)...)
 	f.Add(memoryRoutes(d)...)
 	f.Add(routinesRoutes(d)...)
+	f.Add(devicesRoutes(d)...)
 	checker, checkOn := newUpdateChecker(cfg.Standalone())
 	self := newSelfUpdater(cfg.DataDir)
 	f.Add(updateRoutes(d, checker, checkOn, self)...)

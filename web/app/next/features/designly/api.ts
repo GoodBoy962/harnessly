@@ -283,7 +283,7 @@ export const restoreDemoDesigns = (m: MachineId) =>
 export const recordDesignChat = (m: MachineId, id: string, conv: string) =>
   page(m, '/designly/chat', parsePage.designlyChat, { method: 'POST', body: { id, conv } });
 
-/** A mockup of the chat's feed made a board of Sinopia Design, once per mockup; the chat's pane is asked to show it. */
+/** A mockup of the chat's feed made a board of Sinopia Studio, once per mockup; the chat's pane is asked to show it. */
 export const mockupToDesign = (m: MachineId, body: DesignlyFromHTML) =>
   page(m, '/designly/from-html', parsePage.designlyMockup, { method: 'POST', body });
 

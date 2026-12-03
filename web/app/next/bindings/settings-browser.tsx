@@ -12,6 +12,7 @@ import {
   type TProfileAction,
 } from '@/next/features/browser/profiles-api';
 import { bp, ProfileFields, profileName } from '@/next/features/browser/profile-fields';
+import { DesktopBrowserGroup } from '@/next/features/browser/desktop-browser-ui';
 import '@/next/styles/browser-profiles.css';
 
 export function BrowserPage({
@@ -164,6 +165,7 @@ function BrowserSettings({
         </p>
       )}
       {!data && !error && <p role="status">{bp('loading')}</p>}
+      <DesktopBrowserGroup machine={machine} />
       <Group title={bp('profiles')}>
         {data?.profiles.length === 0 && <p>{bp('empty')}</p>}
         {data?.profiles.map((profile) => (

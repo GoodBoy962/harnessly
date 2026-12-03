@@ -330,7 +330,7 @@ const InterfacePage = ({
               <i className="hx-agent" data-agent="codex" aria-hidden="true" />
             </span>
             <div className="hx-set__row-text">
-              <span className="hx-set__row-label">{t('next.settings.voiceLive.title')}</span>
+              <span className="hx-set__row-label">{t('next.settings.look.voiceMode')}</span>
               <span className="hx-set__row-hint">ChatGPT</span>
             </div>
             <span className="hx-set__rowgo-meta">

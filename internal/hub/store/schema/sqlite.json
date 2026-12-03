@@ -3353,6 +3353,131 @@
         "team_id"
       ]
     },
+    "device_links": {
+      "columns": [
+        {
+          "name": "device_id",
+          "type": "TEXT",
+          "notNull": true
+        },
+        {
+          "name": "owner",
+          "type": "TEXT",
+          "notNull": true
+        },
+        {
+          "name": "addr",
+          "type": "TEXT",
+          "notNull": true
+        },
+        {
+          "name": "fence",
+          "type": "BIGINT",
+          "notNull": true
+        },
+        {
+          "name": "lease_until",
+          "type": "BIGINT",
+          "notNull": true
+        },
+        {
+          "name": "updated_at",
+          "type": "BIGINT",
+          "notNull": true
+        }
+      ],
+      "primaryKey": [
+        "device_id"
+      ],
+      "indexes": [
+        {
+          "name": "device_links_lease",
+          "columns": [
+            "lease_until"
+          ]
+        }
+      ]
+    },
+    "devices": {
+      "columns": [
+        {
+          "name": "id",
+          "type": "TEXT",
+          "notNull": true
+        },
+        {
+          "name": "user_id",
+          "type": "TEXT",
+          "notNull": true
+        },
+        {
+          "name": "name",
+          "type": "TEXT",
+          "notNull": true
+        },
+        {
+          "name": "os",
+          "type": "TEXT",
+          "notNull": true
+        },
+        {
+          "name": "arch",
+          "type": "TEXT",
+          "notNull": true
+        },
+        {
+          "name": "public_key",
+          "type": "TEXT",
+          "notNull": true
+        },
+        {
+          "name": "shell_version",
+          "type": "TEXT",
+          "notNull": true
+        },
+        {
+          "name": "grants",
+          "type": "TEXT",
+          "notNull": true
+        },
+        {
+          "name": "revoked_grants",
+          "type": "TEXT",
+          "notNull": true
+        },
+        {
+          "name": "created_at",
+          "type": "BIGINT",
+          "notNull": true
+        },
+        {
+          "name": "last_seen_at",
+          "type": "BIGINT",
+          "notNull": true
+        },
+        {
+          "name": "revoked_at",
+          "type": "BIGINT"
+        }
+      ],
+      "primaryKey": [
+        "id"
+      ],
+      "indexes": [
+        {
+          "name": "devices_user",
+          "columns": [
+            "user_id"
+          ]
+        },
+        {
+          "unique": true,
+          "columns": [
+            "public_key"
+          ]
+        }
+      ]
+    },
     "doc_comment_mentions": {
       "columns": [
         {
@@ -9344,16 +9469,16 @@
       ],
       "indexes": [
         {
+          "name": "teams_parent",
+          "columns": [
+            "parent_team_id"
+          ]
+        },
+        {
           "unique": true,
           "columns": [
             "space_id",
             "slug"
-          ]
-        },
-        {
-          "name": "teams_parent",
-          "columns": [
-            "parent_team_id"
           ]
         }
       ]

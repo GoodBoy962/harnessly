@@ -20,13 +20,13 @@ func TestConnectionRoutesWriteAndLocalTools(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/user":
-			_, _ = w.Write([]byte(`{"id":1,"login":"ada","name":"Ada Lovelace"}`))
+			_, _ = w.Write([]byte(`{"id":1,"login":"alice","name":"Alice Example"}`))
 		case r.Method == http.MethodPost && r.URL.Path == "/repos/org/repo/issues":
 			_, _ = w.Write([]byte(`{"id":10,"number":12,"title":"New bug","body":"Details","state":"open","html_url":"https://github.com/org/repo/issues/12","repository_url":"https://api.github.com/repos/org/repo"}`))
 		case r.Method == http.MethodPatch && r.URL.Path == "/repos/org/repo/issues/12":
 			_, _ = w.Write([]byte(`{"id":10,"number":12,"title":"Fixed bug","body":"Details","state":"closed","html_url":"https://github.com/org/repo/issues/12","repository_url":"https://api.github.com/repos/org/repo"}`))
 		case r.Method == http.MethodPost && r.URL.Path == "/repos/org/repo/issues/12/comments":
-			_, _ = w.Write([]byte(`{"id":99,"body":"On it","created_at":"2026-12-03T10:00:00Z","user":{"login":"ada","name":"Ada Lovelace"}}`))
+			_, _ = w.Write([]byte(`{"id":99,"body":"On it","created_at":"2026-12-03T10:00:00Z","user":{"login":"alice","name":"Alice Example"}}`))
 		default:
 			http.NotFound(w, r)
 		}

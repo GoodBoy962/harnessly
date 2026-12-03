@@ -32,6 +32,7 @@ import (
 	"github.com/ly-solutions/harnessly/internal/hub/config"
 	"github.com/ly-solutions/harnessly/internal/hub/designaccess"
 	"github.com/ly-solutions/harnessly/internal/hub/designrender"
+	"github.com/ly-solutions/harnessly/internal/hub/devices"
 	"github.com/ly-solutions/harnessly/internal/hub/dist"
 	"github.com/ly-solutions/harnessly/internal/hub/docs"
 	"github.com/ly-solutions/harnessly/internal/hub/efficiency"
@@ -61,6 +62,7 @@ import (
 	"github.com/ly-solutions/harnessly/internal/hub/projreg"
 	"github.com/ly-solutions/harnessly/internal/hub/provider"
 	"github.com/ly-solutions/harnessly/internal/hub/proxy"
+	"github.com/ly-solutions/harnessly/internal/hub/pushapns"
 	"github.com/ly-solutions/harnessly/internal/hub/ratelimit"
 	"github.com/ly-solutions/harnessly/internal/hub/rates"
 	"github.com/ly-solutions/harnessly/internal/hub/relay"
@@ -199,7 +201,10 @@ type Hub struct {
 	Dist     *dist.Handler
 	SSH      *sshinstall.Service
 	Dialer   *link.Dialer
-	Registry *link.Registry
+	// DeviceRegistry is the links of the people's desktop shells, apart from the machines'.
+	DeviceRegistry *link.Registry
+	Devices        *devices.Service
+	Registry       *link.Registry
 	// Jobs is the pool of builders and the queue of heavy jobs; nil with HUB_BUILDERS=off.
 	Jobs   *jobs.Service
 	Events *events.Broker
@@ -265,7 +270,7 @@ func New(o Options) (*Hub, error) {
 	if cfg.TunnelMemory > 0 {
 		link.SetTunnelMemory(cfg.TunnelMemory)
 	}
-	h := &Hub{cfg: cfg, db: db, log: log, limiter: o.Limiter, Registry: link.NewRegistry(), Events: events.NewBroker(), Tickets: ticket.NewShared(db, o.Now)}
+	h := &Hub{cfg: cfg, db: db, log: log, limiter: o.Limiter, Registry: link.NewRegistry(), DeviceRegistry: link.NewRegistry(), Events: events.NewBroker(), Tickets: ticket.NewShared(db, o.Now)}
 	if cfg.Replicas {
 		id := cfg.ReplicaID
 		if id == "" {
@@ -273,7 +278,13 @@ func New(o Options) (*Hub, error) {
 		}
 		c := &link.Cluster{DB: db, ID: id, Addr: cfg.ReplicaAddr, Secret: cfg.ReplicaSecret, Log: log}
 		h.Registry.SetCluster(c)
-		h.Internal = recoverer(log, c.Handler())
+		// The desktop shells' links have a directory and a path of the hop of their own.
+		dc := &link.Cluster{DB: db, ID: id, Addr: cfg.ReplicaAddr, Secret: cfg.ReplicaSecret, Log: log, Kind: link.DeviceKind}
+		h.DeviceRegistry.SetCluster(dc)
+		hop := http.NewServeMux()
+		hop.Handle("/internal/replica/v1/"+link.DeviceKind+"/", dc.Handler())
+		hop.Handle("/", c.Handler())
+		h.Internal = recoverer(log, hop)
 		h.lead = leader.New(db, id, log, o.Now)
 	}
 	h.Rollout = &rollout.Service{DB: db, Replica: cfg.ReplicaID, Token: cfg.RolloutToken, Log: log, Now: o.Now}
@@ -582,10 +593,15 @@ func New(o Options) (*Hub, error) {
 		},
 		Link: strings.TrimRight(cfg.PublicURL, "/") + "/",
 	})
+	apnsSvc, err := pushapns.New(cfg.APNs)
+	if err != nil {
+		log.Error("apns key not read: the iOS app's notifications are refused", "error", err)
+	}
+	var apnsSink machines.APNsSink = apnsSvc
 	h.Machines = machines.New(machines.Deps{
 		Config: cfg, DB: db, Auth: h.Auth, Spaces: h.Spaces, Reg: h.Registry, Tickets: h.Tickets, Limiter: o.Limiter, Log: log, Now: o.Now,
 		OnRevoked: func(machineID string) { px.Forget(machineID) }, Usage: usageSink, Budget: budgetSink, Env: envSink,
-		Provider: prov, Features: machineFeatures, Publisher: o.Publisher, Design: h.Design, Projects: &projreg.Service{DB: db, Log: log, Now: o.Now}, NoticeSlot: hubNoticeSlot{h}, Docs: h.Docs, Proposals: h.Env, TbotJoin: h.TbotJoin, Automations: h.Automations,
+		Provider: prov, Features: machineFeatures, Publisher: o.Publisher, Design: h.Design, Projects: &projreg.Service{DB: db, Log: log, Now: o.Now}, NoticeSlot: hubNoticeSlot{h}, Docs: h.Docs, Proposals: h.Env, TbotJoin: h.TbotJoin, APNs: apnsSink, Automations: h.Automations,
 		History: historySink, Sources: sourcesSink, Switches: h.Switches, Notice: noticeOf(o.Mailer),
 	})
 	if cfg.Builders {
@@ -660,6 +676,8 @@ func New(o Options) (*Hub, error) {
 		DB: db, Reg: h.Registry, Limiter: o.Limiter, Log: log, Now: o.Now, Hooks: h.Machines.Hooks(), Host: host,
 		MinAgentVersion: cfg.MinAgentVersion, ClientIP: h.Auth.ClientIP,
 	}
+	h.Devices = devices.New(devices.Deps{DB: db, Dialer: h.Dialer, Reg: h.DeviceRegistry, Limiter: o.Limiter,
+		Require: h.Auth.Require, Log: log, Now: o.Now, Gate: h.Switches})
 
 	if err := h.newSites(o); err != nil {
 		return nil, err
@@ -842,6 +860,9 @@ func New(o Options) (*Hub, error) {
 	mux.HandleFunc("GET "+apptoken.JWKSPath, h.jwks)
 	mux.HandleFunc("GET "+apptoken.DiscoveryPath, h.discovery)
 	mux.HandleFunc("DELETE /agent/v1", h.Dialer.ServeUnlink)
+	// The people's desktop shells as devices (docs/hub/devices.md): each endpoint answers 404 to a person without the
+	// rollout switch hub-devices.
+	h.Devices.Mount(mux)
 	// Messages between agents of different machines (docs/hub/peers.md): off unless HUB_PEERS=on, and then the paths
 	// fall through to the 404 below, which the agent reads as "this hub does not carry them".
 	if h.cfg.Peers {

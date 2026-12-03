@@ -254,6 +254,11 @@ type v2Machine struct {
 func (s *Service) v2List(w http.ResponseWriter, r *http.Request, u store.User, onHub bool) {
 	list, err := s.fleet(r.Context(), u.ID, onHub)
 	if err != nil {
+		if onHub && errors.Is(err, errFleetOff) && s.hasHubDesignOnly(r.Context(), u) {
+			w.Header().Set("Cache-Control", "no-store")
+			httpx.WriteJSON(w, http.StatusOK, []v2Machine{})
+			return
+		}
 		s.fail(w, r, err)
 		return
 	}
@@ -407,8 +412,10 @@ func (s *Service) fleetCall(w http.ResponseWriter, r *http.Request, u store.User
 	if me, settings := mePath(r.URL.Path); me {
 		// The person's settings are the hub user's, whatever machine is named: they never go to a runtime.
 		if _, err := s.fleet(r.Context(), u.ID, onHub); err != nil {
-			s.fail(w, r, err)
-			return
+			if !(onHub && errors.Is(err, errFleetOff) && s.hasHubDesignOnly(r.Context(), u)) {
+				s.fail(w, r, err)
+				return
+			}
 		}
 		s.serveMe(w, r, u, settings)
 		return

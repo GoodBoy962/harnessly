@@ -321,7 +321,7 @@ const ChatView = ({
   );
 
   const imageHost = useMemo<IImageHost>(() => ({ machine, conv }), [machine, conv]);
-  // An ```html mockup of the feed goes on to Sinopia Design beside this chat.
+  // An ```html mockup of the feed goes on to Sinopia Studio beside this chat.
   const mockupHost = useMemo<IMockupHost>(
     () => ({
       machine,

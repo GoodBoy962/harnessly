@@ -14,6 +14,7 @@ import {
   unlockSound,
 } from '@/next/features/notifications/ping';
 import { platformPath, runtimePath } from '@/next/core/net/machine';
+import { nativeShell } from '@/next/lib/native/native';
 import { useStore } from '@/next/core/store';
 import { t } from '@/next/i18n';
 import { routePath, ROUTE } from '@/next/routes/routes';
@@ -153,6 +154,16 @@ export const pingArrived = (doc: INotice): void => {
   });
 };
 
+/** What a click on the shell's notification opens: its chat, else the page it was about (a news of the hub). */
+export const openClicked = (
+  click: { chat?: string; url?: string } | null | undefined,
+  openChat: (id: string) => void,
+  assign: (url: string) => void = (url) => window.location.assign(url),
+): void => {
+  if (click?.chat) openChat(click.chat);
+  else if (click?.url) assign(click.url);
+};
+
 export const useTabNoticeCount = (count: number): void => {
   useEffect(() => {
     document.title = titleWithCount(document.title, count);
@@ -256,6 +267,7 @@ export const useNotices = ({ person, currentId, onOpenChat }: INoticesOptions) =
         title: notice.title,
         text: notice.text,
         url: hubChatAddress(routePath({ kind: ROUTE.chat, id: notice.chatId }), notice.chatId),
+        chat: notice.chatId,
         onClick: () => open.current(notice.chatId),
       });
   }, [convs]);
@@ -283,6 +295,21 @@ export const useNotices = ({ person, currentId, onOpenChat }: INoticesOptions) =
     };
     window.addEventListener(OPEN_CONVERSATION_EVENT, onOpen);
     return () => window.removeEventListener(OPEN_CONVERSATION_EVENT, onOpen);
+  }, []);
+
+  // A click on a notification the desktop shell showed: the shell brought the window forward, the page opens what it
+  // was about.
+  useEffect(() => {
+    let stop = () => {};
+    let gone = false;
+    void nativeShell().then((native) => {
+      if (gone || !native?.has('notify.open')) return;
+      stop = native.on('notify.open', (click) => openClicked(click, open.current));
+    });
+    return () => {
+      gone = true;
+      stop();
+    };
   }, []);
 
   const onOpen = useCallback((notice: INotice) => {

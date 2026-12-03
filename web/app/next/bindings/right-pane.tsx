@@ -156,7 +156,7 @@ const SubagentView = later(() => import('@/next/features/pane/subagent-view'));
 const MachineTab = later(() => import('@/next/bindings/machine-tab'));
 const DesignlyPane = later(() => import('@/next/bindings/designly-pane'));
 
-/** A design opened beside the chat, full screen: Sinopia Design with this chat; a document of an app's type, its own page.
+/** A design opened beside the chat, full screen: Sinopia Studio with this chat; a document of an app's type, its own page.
  *  Without a chat (the start page's pane) the design opens on its own. */
 export const openDesignFull = async (machine: MachineId, design: string, chat?: ConvId, edit = false) => {
   const docs = await loadKindDocs(machine).catch(() => []);
@@ -1175,7 +1175,7 @@ const PaneBody = (props: IPaneBodyProps) => {
       }}
       onCloseTab={closeTab}
       onToggleMax={() => {
-        // A design opened beside the chat goes full screen as Sinopia Design, with this chat as its chat.
+        // A design opened beside the chat goes full screen as Sinopia Studio, with this chat as its chat.
         if (tab?.kind === 'designly' && tab.design !== null && !props.maxed)
           void openDesignFull(conv.machineId, tab.design, conv.id);
         // An app goes full screen as the app's own page, with this chat beside it.
@@ -1934,7 +1934,7 @@ export const useRightPane = (
       return { ...s, tabs: [...s.tabs, added], active: added.id };
     });
   };
-  // Asked in words to edit a design: Sinopia Design on the whole screen with this chat, in «Редактирование»;
+  // Asked in words to edit a design: Sinopia Studio on the whole screen with this chat, in «Редактирование»;
   // on the phone the design's sheet, which covers the whole screen.
   useDesignFull(conv, works.conv === convId ? works.works : NO_WORKS.works, (design) => {
     if (!conv) return;

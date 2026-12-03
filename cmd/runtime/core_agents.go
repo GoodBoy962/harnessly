@@ -42,7 +42,6 @@ type coreAgents struct {
 	antigravity                    antigravity.LaunchConfig
 	nativeStarts                   nativeAntigravityStarts
 	nativeConversation             func(sessionID string) string
-	nativeToken                    func(generation string) (string, error)
 	nativeDataDir, nativeCLIHeader string
 	// codexLauncher is the Codex launcher script; the old runtime writes it, the line only names it.
 	codexLauncher string
@@ -176,7 +175,6 @@ func newCoreAgents(c coreAgentsConfig) *coreAgents {
 	}
 	a := &coreAgents{
 		antigravity:     antigravity.LaunchConfig{Launcher: nativeAntigravityBinary(c.Home), Settings: `{"toolPermission":"request-review"}`},
-		nativeToken:     nativeAntigravityTokenIssuer(c.DataDir),
 		nativeDataDir:   c.DataDir,
 		nativeCLIHeader: firstOf(c.TokenHeaders),
 		codexInput:      input,

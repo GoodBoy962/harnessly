@@ -7,13 +7,20 @@ import '@/next/styles/icons.css';
 import '@/next/styles/settings.css';
 import '@/next/styles/settings-changes.css';
 import '@/next/styles/settings-redesign.css';
+import '@/next/styles/agent-page.css';
+import '@/next/styles/providers.css';
 
 import { useEffect, useState } from 'react';
 import SettingsShell, { type ISettingsNavChild } from '@/next/features/settings/settings-shell';
 import ModelsHubSection from '@/next/features/settings/models-hub-section';
+import { AntigravityAccount } from '@/next/features/settings/antigravity-account';
+import AgentSection from '@/next/features/settings/agent-section';
+import GptSwitch from '@/next/features/providers/gpt-switch';
 import InterfacePage, { ThemesSubPage } from '@/next/features/settings/interface-page';
 import { HostDetailPage, HostsListPage } from '@/next/features/settings/hosts-page';
 import MorePage from '@/next/features/settings/more-page';
+import AccountScreen from '@/next/features/connections/account-screen';
+import type { ConnectionAccount } from '@/next/features/connections/account-inventory';
 import { Group, LinkRow, SwitchRow } from '@/next/features/settings/rows';
 import { DEFAULT_LIMIT_RESET, type LimitResetSettings } from '@/next/stores/me';
 import { DEFAULT_FEED_KINDS } from '@/next/stores/feed-kinds';
@@ -112,6 +119,7 @@ const Gallery = () => {
   const modelKids: ISettingsNavChild[] = [
     { id: 'claude', label: 'Claude Code', section: 'claude', agent: 'claude' },
     { id: 'codex', label: 'Codex', section: 'codex', agent: 'codex' },
+    { id: 'antigravity', label: 'Antigravity', section: 'antigravity', agent: 'antigravity' },
     { id: 'chatgpt', label: 'ChatGPT', section: 'models', item: 'chatgpt', agent: 'codex' },
     { id: 'ext-kimi', label: 'Kimi Code', section: 'models', item: 'ext-kimi-1', agent: 'kimi' },
     { id: 'ext-qwen', label: 'Qwen Cloud', section: 'models', item: 'ext-qwen-1', agent: 'qwen' },
@@ -152,6 +160,16 @@ const Gallery = () => {
             agent: 'codex',
             onOpen: () => setSection('codex'),
           },
+          {
+            id: 'antigravity',
+            label: 'Antigravity',
+            summary: 'Подключить',
+            tone: 'off',
+            status: 'Не установлен',
+            agent: 'antigravity',
+            onInstall: () => {},
+            onOpen: () => setSection('antigravity'),
+          },
         ]}
         tiles={[
           {
@@ -160,17 +178,44 @@ const Gallery = () => {
             category: 'providers',
             agent: 'claude',
             connected: true,
-            onOpen: () => {},
+            onOpen: () => setSection('claude'),
           },
           {
             id: 'codex',
-            label: 'OpenAI Codex',
+            label: 'Codex',
             category: 'providers',
             agent: 'codex',
             connected: true,
+            onOpen: () => setSection('codex'),
+          },
+          { id: 'chatgpt', label: 'ChatGPT', category: 'providers', agent: 'codex', onOpen: () => {} },
+          {
+            id: 'antigravity',
+            label: 'Antigravity',
+            category: 'providers',
+            agent: 'antigravity',
+            connected: false,
+            onOpen: () => setSection('antigravity'),
+          },
+          {
+            id: 'kimi',
+            label: 'Kimi',
+            category: 'providers',
+            agent: 'kimi',
+            connected: true,
             onOpen: () => {},
           },
+          { id: 'glm', label: 'Z.AI GLM', category: 'providers', agent: 'glm', onOpen: () => {} },
+          { id: 'grok', label: 'Grok', category: 'providers', agent: 'grok', onOpen: () => {} },
           { id: 'deepseek', label: 'DeepSeek', category: 'providers', agent: 'deepseek', onOpen: () => {} },
+          {
+            id: 'qwen',
+            label: 'Qwen Cloud',
+            category: 'providers',
+            agent: 'qwen',
+            connected: true,
+            onOpen: () => {},
+          },
           {
             id: 'openrouter',
             label: 'OpenRouter',
@@ -178,11 +223,10 @@ const Gallery = () => {
             agent: 'openrouter',
             onOpen: () => {},
           },
-          { id: 'grok', label: 'xAI Grok', category: 'providers', agent: 'grok', onOpen: () => {} },
-          { id: 'kimi', label: 'Kimi', category: 'providers', agent: 'kimi', onOpen: () => {} },
-          { id: 'speech', label: 'Распознавание речи', category: 'media', icon: 'mic', onOpen: () => {} },
-          { id: 'local', label: 'Ollama / LM Studio', category: 'own', agent: 'ollama', onOpen: () => {} },
-          { id: 'custom', label: 'Свой OpenAI API', category: 'own', icon: 'server', onOpen: () => {} },
+          { id: 'mistral', label: 'Mistral', category: 'providers', agent: 'mistral', onOpen: () => {} },
+          { id: 'speech', label: 'Голос и медиа', category: 'media', icon: 'mic', onOpen: () => {} },
+          { id: 'local', label: 'Своя модель', category: 'own', agent: 'ollama', onOpen: () => {} },
+          { id: 'custom', label: 'Свой адрес', category: 'own', icon: 'server', onOpen: () => {} },
         ]}
         dayStartHour={dayStartHour}
         limitReset={limitReset}
@@ -215,6 +259,65 @@ const Gallery = () => {
         onDayStartHour={setDayStartHour}
         onLimitReset={setLimitReset}
         onOpenSmart={() => setSection('smart')}
+      />
+    );
+  } else if (section === 'claude' || section === 'codex') {
+    const isCodex = section === 'codex';
+    const agentModels = MOCK_AGENTS.find((a) => a.provider === section)?.models ?? [];
+    body = (
+      <AgentSection
+        settings={{
+          provider: section,
+          path: isCodex ? '~/.codex/config.toml' : '~/.claude/settings.json',
+          rev: 'mock',
+          options: isCodex
+            ? [
+                { key: 'model', value: 'gpt-5' },
+                { key: 'effort', value: 'high' },
+                { key: 'approval', value: 'never' },
+              ]
+            : [
+                { key: 'model', value: 'opus' },
+                { key: 'effort', value: 'high' },
+                { key: 'permissionMode', value: 'default' },
+                { key: 'memory', value: true },
+              ],
+          account: {
+            signedIn: true,
+            method: 'subscription',
+            plan: isCodex ? 'Plus' : 'Max',
+            who: 'alexey@example.com',
+          },
+          rules: null,
+          env: [],
+          mcp: [],
+        }}
+        models={agentModels}
+        busy={new Set()}
+        onOption={() => {}}
+        primaryExtra={
+          isCodex ? (
+            <div className="hx-apage__row">
+              <GptSwitch
+                quiet
+                icon="arrow-left-right"
+                preset={{
+                  id: 'gpt',
+                  label: 'GPT',
+                  vendor: 'gpt',
+                  via: 'codex',
+                  host: 'api.openai.com',
+                  hint: '',
+                  key: { configured: true, tail: null },
+                  models: agentModels,
+                  switch: { on: true },
+                }}
+                ready
+                onSwitch={async () => null}
+              />
+            </div>
+          ) : undefined
+        }
       />
     );
   } else if (section === 'look') {
@@ -258,7 +361,16 @@ const Gallery = () => {
     body = (
       <HostDetailPage
         row={row}
-        agents={MOCK_AGENTS}
+        agents={[
+          ...MOCK_AGENTS,
+          {
+            provider: 'antigravity',
+            status: 'missing',
+            version: null,
+            canSwitchModel: false,
+            models: [],
+          },
+        ]}
         load={{
           at: 1733200000000,
           cpu: 0.34,
@@ -272,20 +384,62 @@ const Gallery = () => {
           source: 'own',
           release: null,
           chrome: true,
-          ffmpeg: true,
+          ffmpeg: false,
           fetch: '',
         }}
         checks={[
-          { id: 'git', ok: true, title: 'Git', detail: '2.45.2', fixCommand: '', fixable: false },
           { id: 'tmux', ok: true, title: 'tmux', detail: '3.4', fixCommand: '', fixable: false },
+          { id: 'git', ok: true, title: 'Git', detail: '2.45.2', fixCommand: '', fixable: false },
+          { id: 'cli', ok: true, title: 'Агенты CLI', detail: 'Установлен', fixCommand: '', fixable: false },
           {
-            id: 'ffmpeg',
-            ok: false,
-            title: 'ffmpeg',
-            detail: 'не найден',
-            fixCommand: 'apt install ffmpeg',
-            fixable: true,
+            id: 'claude-ver',
+            ok: true,
+            title: 'Claude Code 2.1.335',
+            detail: 'последняя версия · /usr/local/bin/claude',
+            fixCommand: '',
+            fixable: false,
           },
+          {
+            id: 'codex-ver',
+            ok: true,
+            title: 'Codex 0.173.0',
+            detail: 'последняя версия · /usr/local/bin/codex',
+            fixCommand: '',
+            fixable: false,
+          },
+          {
+            id: 'git-sign',
+            ok: true,
+            title: 'Git-подпись',
+            detail: 'Установлен',
+            fixCommand: '',
+            fixable: false,
+          },
+          {
+            id: 'path',
+            ok: true,
+            title: 'PATH ~/.local/bin',
+            detail: 'Установлен',
+            fixCommand: '',
+            fixable: false,
+          },
+          {
+            id: 'apps_boundary',
+            ok: false,
+            title: 'Изоляция',
+            detail: 'kernel Landlock v4, нужно 6',
+            fixCommand: 'sudo apparmor_parser -r /etc/apparmor.d/bwrap-userns-restrict',
+            fixable: false,
+          },
+          {
+            id: 'agent-browser',
+            ok: true,
+            title: 'Agent browser',
+            detail: '/usr/bin/google-chrome; Chrome/157; headless; sandbox enabled',
+            fixCommand: '',
+            fixable: false,
+          },
+          { id: 'disk', ok: true, title: 'Диск', detail: 'Установлен', fixCommand: '', fixable: false },
         ]}
         checksView={null}
         toolsView={null}
@@ -298,6 +452,8 @@ const Gallery = () => {
           setSection(p);
           setItem(undefined);
         }}
+        onInstallItem={() => {}}
+        onCopyCommand={() => {}}
       />
     );
   } else if (section === 'hosts') {
@@ -320,6 +476,127 @@ const Gallery = () => {
         onLimitContinue={() => {}}
         onRestartContinue={() => {}}
         onDelegation={() => {}}
+      />
+    );
+  } else if (section === 'connections') {
+    const mockAccounts: ConnectionAccount[] = [
+      {
+        source: 'native',
+        id: 'yt',
+        provider: 'youtrack',
+        name: 'tracker.example.com',
+        identity: 'alexey',
+        host: 'tracker.example.com',
+        state: 'ready',
+        route: 'runtime',
+        holder: '',
+        primary: true,
+        capabilities: ['issues'],
+        grants: { kind: 'unknown' },
+      },
+      {
+        source: 'native',
+        id: 'gl',
+        provider: 'gitlab',
+        name: 'gitlab.example.com',
+        identity: 'alexey',
+        host: 'gitlab.example.com',
+        state: 'ready',
+        route: 'runtime',
+        holder: '',
+        capabilities: ['mr', 'ci'],
+        grants: { kind: 'unknown' },
+      },
+      {
+        source: 'mcp',
+        id: 'docs',
+        provider: 'docs',
+        name: 'docs',
+        identity: '',
+        host: '127.0.0.1:17382',
+        state: 'unreachable',
+        route: 'runtime',
+        holder: '',
+        capabilities: [],
+        grants: { kind: 'unknown' },
+      },
+      {
+        source: 'mcp',
+        id: 'crm',
+        provider: 'crm',
+        name: 'crm',
+        identity: '',
+        host: '127.0.0.1:17382',
+        state: 'ready',
+        route: 'runtime',
+        holder: '',
+        capabilities: [],
+        grants: { kind: 'unknown' },
+      },
+      {
+        source: 'mcp',
+        id: 'grafana',
+        provider: 'grafana',
+        name: 'grafana',
+        identity: '',
+        host: '127.0.0.1:17382',
+        state: 'ready',
+        route: 'runtime',
+        holder: '',
+        capabilities: [],
+        grants: { kind: 'unknown' },
+      },
+      {
+        source: 'mcp',
+        id: 'posthog',
+        provider: 'posthog',
+        name: 'posthog',
+        identity: '',
+        host: '127.0.0.1:17382',
+        state: 'signin',
+        route: 'runtime',
+        holder: '',
+        capabilities: [],
+        grants: { kind: 'unknown' },
+      },
+      {
+        source: 'mcp',
+        id: 'radar',
+        provider: 'k8s',
+        name: 'radar-eu',
+        identity: '',
+        host: '127.0.0.1:17382',
+        state: 'ready',
+        route: 'runtime',
+        holder: '',
+        capabilities: [],
+        grants: { kind: 'unknown' },
+      },
+    ];
+    body = (
+      <AccountScreen
+        accounts={mockAccounts}
+        pending={false}
+        problems={[]}
+        hasStart={false}
+        serviceOpen={false}
+        onConnect={() => {}}
+        catalog={null}
+        waiting={null}
+        manage={() => null}
+      />
+    );
+  } else if (section === 'antigravity') {
+    body = (
+      <AntigravityAccount
+        agent={{
+          provider: 'antigravity',
+          status: 'missing',
+          version: null,
+          canSwitchModel: false,
+          models: [],
+        }}
+        onInstall={() => {}}
       />
     );
   } else {
@@ -356,6 +633,7 @@ const Gallery = () => {
         section={section}
         item={item}
         pageOpen
+        hideTitle={section === 'hosts' && Boolean(item) && item !== 'add'}
         modelKids={modelKids}
         hostKids={hostKids}
         hubUrl="https://hub.example.com"
@@ -369,6 +647,7 @@ const Gallery = () => {
           setItem(it);
         }}
         onBack={() => setItem(undefined)}
+        onLeave={() => {}}
       >
         {body}
       </SettingsShell>

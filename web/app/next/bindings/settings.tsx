@@ -85,9 +85,19 @@ export interface ISettingsScreenProps {
   name: string;
   /** A phone: the list's way out of Settings opens the sidebar, the chats. */
   onOpenDrawer: () => void;
+  /** Exits fullscreen Settings back to the previous screen (falls back to onOpenDrawer). */
+  onLeave?: () => void;
 }
 
-const SettingsScreen = ({ machine, section, connect, item, name, onOpenDrawer }: ISettingsScreenProps) => {
+const SettingsScreen = ({
+  machine,
+  section,
+  connect,
+  item,
+  name,
+  onOpenDrawer,
+  onLeave,
+}: ISettingsScreenProps) => {
   const active: SettingsSection = section ?? 'models';
   // Hydrates all Settings data in one hub round-trip (instant from hub DB + IndexedDB).
   useSettingsBundle(machine);
@@ -264,6 +274,7 @@ const SettingsScreen = ({ machine, section, connect, item, name, onOpenDrawer }:
         machineName={machineName}
         models={modelsOf(active)}
         pending={pending}
+        agent={view?.machine.agents.find((a) => a.provider === active)}
         antigravity={antigravity}
         onBack={openModels}
       />
@@ -359,6 +370,7 @@ const SettingsScreen = ({ machine, section, connect, item, name, onOpenDrawer }:
       item={item}
       pageOpen={section !== null}
       title={pageTitle}
+      hideTitle={active === 'hosts' && Boolean(item) && item !== 'add'}
       changed={changedSections}
       modelKids={modelKids}
       hostKids={hostKids}
@@ -370,7 +382,7 @@ const SettingsScreen = ({ machine, section, connect, item, name, onOpenDrawer }:
       }}
       onPick={openSection}
       onBack={onBack}
-      onLeave={onOpenDrawer}
+      onLeave={onLeave ?? onOpenDrawer}
       island={<SettingsAgent machine={machine} changes={changes} />}
     >
       {body}

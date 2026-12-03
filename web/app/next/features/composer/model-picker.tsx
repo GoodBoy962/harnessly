@@ -46,11 +46,17 @@ import {
 import Icon from '@/next/ui/icon';
 import { useNow } from '@/next/features/limits/limits-chip';
 import {
+  clockOf,
   leftOf,
-  windowShort,
+  limitsOfOwner,
+  limitsOwnerOf,
+  resetClock,
+  span,
+  windowName,
   windowsOf,
   type LimitsView,
   type LimitWindow,
+  type MachineLimits,
   type WindowKind,
 } from '@/next/features/limits/model';
 import Tooltip from '@/next/ui/tooltip';
@@ -74,6 +80,8 @@ import {
 const POP_GAP = 10;
 const POP_EDGE = 8;
 const POP_MIN = 160;
+const POP_OFFSET_X = -4;
+const POP_WIDTH = 340;
 const EXIT_MS = 220;
 
 export const visibleBounds = (from: HTMLElement | null) => {
@@ -87,6 +95,33 @@ export const visibleBounds = (from: HTMLElement | null) => {
     bottom = Math.min(bottom, box.bottom);
   }
   return { top, bottom };
+};
+
+export const horizontalBounds = (from: HTMLElement | null) => {
+  let left = 0;
+  let right = window.innerWidth;
+  for (let el = from?.parentElement ?? null; el && el !== document.body; el = el.parentElement) {
+    const style = getComputedStyle(el);
+    if (!/(hidden|clip|auto|scroll)/.test(style.overflowX)) continue;
+    const box = el.getBoundingClientRect();
+    left = Math.max(left, box.left);
+    right = Math.min(right, box.right);
+  }
+  return { left, right };
+};
+
+export const clampPopoverLeft = (
+  anchorLeft: number,
+  popWidth: number,
+  viewLeft: number,
+  viewRight: number,
+  defaultOffset = POP_OFFSET_X,
+  edge = POP_EDGE,
+) => {
+  const minLeft = viewLeft + edge;
+  const maxLeft = Math.max(minLeft, viewRight - edge - popWidth);
+  const clamped = Math.max(minLeft, Math.min(anchorLeft + defaultOffset, maxLeft));
+  return clamped - anchorLeft;
 };
 
 const VIEW = {
@@ -170,6 +205,8 @@ export interface IModelPickerProps {
   accounts?: IPickerAccounts | null;
   extra?: IPickerExtra | null;
   limits?: LimitsView | null;
+  /** Full per-machine limits map so every provider row in the Models list shows its own ring chip. */
+  allLimits?: MachineLimits | null;
 }
 
 export interface IPickerExtra {
@@ -207,37 +244,57 @@ const agentMark = (a: Pick<IPickerAgent, 'provider' | 'vendor'>): string => a.ve
 
 const LEAD_EASE = '340ms cubic-bezier(0.3, 1.25, 0.5, 1)';
 const TRAIL_EASE = '500ms cubic-bezier(0.3, 1.15, 0.5, 1) 50ms';
-const EFFORT_PILL_W = 74;
+const EFFORT_PILL_W = 70;
 
-const stretchThumbStyle = (i: number, n: number, dir: number): CSSProperties => ({
-  left: `calc(3px + (100% - 6px) * ${i} / ${n})`,
-  right: `calc(3px + (100% - 6px) * ${n - i - 1} / ${n})`,
-  transition:
-    dir < 0
-      ? `left ${LEAD_EASE}, right ${TRAIL_EASE}, transform 250ms ease`
-      : `right ${LEAD_EASE}, left ${TRAIL_EASE}, transform 250ms ease`,
-});
+// The thumbs move by two registered custom properties (picker.css, @property): the distance of the thumb's left edge
+// from the track's left and of its right edge from the track's right. Each eases on its own, so the leading edge
+// runs ahead and the trailing one catches up (the stretch of board #141), and they draw the thumb through clip-path
+// and transform: no box is laid out again on a frame.
+const thumbTransition = (dir: number): string =>
+  dir < 0
+    ? `--hx-th-l ${LEAD_EASE}, --hx-th-r ${TRAIL_EASE}, transform 250ms ease`
+    : `--hx-th-r ${LEAD_EASE}, --hx-th-l ${TRAIL_EASE}, transform 250ms ease`;
 
-const effortEdge = (k: number, n: number): string => {
-  if (k <= 0) return '3px';
-  if (k >= n - 1) return `calc(100% - 3px - ${EFFORT_PILL_W}px)`;
-  return `clamp(3px, calc(3px + (100% - 6px) * ${k + 0.5} / ${n} - ${EFFORT_PILL_W / 2}px), calc(100% - 3px - ${EFFORT_PILL_W}px))`;
+const stretchThumbStyle = (i: number, n: number, dir: number): CSSProperties =>
+  ({
+    '--hx-th-l': `${(i / n) * 100}%`,
+    '--hx-th-r': `${((n - i - 1) / n) * 100}%`,
+    transition: thumbTransition(dir),
+  }) as CSSProperties;
+
+/** The effort pill: EFFORT_PILL_W wide, centred on its stop, pressed to the track's ends at the first and last stop. */
+const effortThumbStyle = (k: number, n: number, dir: number): CSSProperties => {
+  const w = EFFORT_PILL_W;
+  const l =
+    k <= 0 ? '0px' : k >= n - 1 ? `calc(100% - ${w}px)` : `calc(${((k + 0.5) / n) * 100}% - ${w / 2}px)`;
+  const r =
+    k >= n - 1 ? '0px' : k <= 0 ? `calc(100% - ${w}px)` : `calc(${(1 - (k + 0.5) / n) * 100}% - ${w / 2}px)`;
+  return { '--hx-th-l': l, '--hx-th-r': r, transition: thumbTransition(dir) } as CSSProperties;
 };
 
 const formatReset = (resetsAt: number, nowSec: number): string => {
   if (!Number.isFinite(resetsAt) || resetsAt <= 0) return '';
-  const d = new Date(resetsAt * 1000);
-  const hh = String(d.getHours()).padStart(2, '0');
-  const mm = String(d.getMinutes()).padStart(2, '0');
-  if (resetsAt - nowSec < 22 * 3600) return `${hh}:${mm}`;
-  const day = d.toLocaleDateString(undefined, { weekday: 'short' });
-  return `${day} ${hh}:${mm}`;
+  return clockOf(resetsAt, resetsAt - nowSec >= 22 * 3600);
+};
+
+/** The card's reset line: «через 2 ч 10 мин» for the 5-hour window, «ср 07:59» for a week, a date for a month. */
+const resetLine = (kind: WindowKind, resetsAt: number, nowSec: number): string => {
+  if (!Number.isFinite(resetsAt) || resetsAt <= 0) return '';
+  if (kind === 'five_hour') return t('next.picker.limitsResetIn', { span: span(resetsAt - nowSec) });
+  return t('next.picker.limitsReset', { reset: resetClock(kind, resetsAt) });
+};
+
+const toEpochSec = (ts: number | null | undefined): number | undefined => {
+  if (typeof ts !== 'number' || !Number.isFinite(ts) || ts <= 0) return undefined;
+  if (ts > 1e14) return ts / 1e6;
+  if (ts > 1e11) return ts / 1e3;
+  return ts;
 };
 
 const formatTimeHHMM = (tsSec: number): string => {
-  if (!Number.isFinite(tsSec) || tsSec <= 0) return '';
-  const d = new Date(tsSec * 1000);
-  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+  const sec = toEpochSec(tsSec);
+  if (sec === undefined) return '';
+  return clockOf(sec, false);
 };
 
 const accountWindowsOf = (a: IProviderAccount): { kind: WindowKind; window: LimitWindow }[] => {
@@ -293,10 +350,7 @@ const LimitRingChip = ({
   const warn = !out && minLeft <= 10;
   const reset = formatReset(top.window.resetsAt, nowSec);
   const label = out ? (reset ? `до ${reset}` : '0%') : `${minLeft}%`;
-  const tipParts = windows.map((w) => {
-    const r = formatReset(w.window.resetsAt, nowSec);
-    return `${windowShort(w.kind)}: ${left(w.window)}%${r ? ` (${r})` : ''}`;
-  });
+  const tipParts = windows.map((w) => `${windowName(w.kind)}: ${left(w.window)}%`);
   const tipLabel = `${name} · ${tipParts.join(' · ')}`;
   const updatedStr = formatTimeHHMM(updatedAt ?? nowSec);
   const footParts = [
@@ -312,22 +366,19 @@ const LimitRingChip = ({
       {windows.map((w) => {
         const rem = left(w.window);
         const wLvl = lvl(w.window);
-        const r = formatReset(w.window.resetsAt, nowSec);
+        const r = rem <= 0 ? formatReset(w.window.resetsAt, nowSec) : '';
+        const line = rem <= 0 ? '' : resetLine(w.kind, w.window.resetsAt, nowSec);
         return (
           <div key={w.kind}>
             <div className="hx-ltip__top">
-              <span>{windowShort(w.kind)}</span>
+              <span>{windowName(w.kind)}</span>
               <span className={`hx-ltip__p hx-ltip__p--${wLvl}`}>{rem}%</span>
             </div>
             <div className="hx-ltip__bar">
               <i className={`hx-ltip__f--${wLvl}`} style={{ width: `${rem}%` }} />
             </div>
-            {r && (
-              <div className="hx-ltip__rs">
-                {rem <= 0
-                  ? t('next.picker.limitsAvailable', { reset: r })
-                  : t('next.picker.limitsReset', { reset: r })}
-              </div>
+            {(r || line) && (
+              <div className="hx-ltip__rs">{r ? t('next.picker.limitsAvailable', { reset: r }) : line}</div>
             )}
           </div>
         );
@@ -393,6 +444,7 @@ const ModelPicker = ({
   accounts = null,
   extra = null,
   limits = null,
+  allLimits = null,
 }: IModelPickerProps) => {
   const [open, setOpen] = useState(false);
   const media = useProviderMedia(mediaMachine);
@@ -553,14 +605,26 @@ const ModelPicker = ({
     };
   });
 
-  // Popover height tracks active pane smoothly and fits within visible viewport bounds
-  useLayoutEffect(() => {
+  // Popover position & height fit within visible viewport bounds horizontally and vertically
+  const placePopover = () => {
     const pop = popRef.current;
     if (!pop) return;
     const pane = pop.querySelector<HTMLElement>('.hx-picker__pane[data-active="true"]');
     if (!pane) return;
-    let height = pane.scrollHeight;
     const anchor = anchorRef.current?.getBoundingClientRect();
+    if (anchor) {
+      const hBounds = horizontalBounds(anchorRef.current);
+      const availW = Math.max(0, hBounds.right - hBounds.left - 2 * POP_EDGE);
+      if (availW > 0) {
+        pop.style.setProperty('--hx-picker-max-w', `${availW}px`);
+      }
+      const popW = pop.offsetWidth || Math.min(POP_WIDTH, availW || POP_WIDTH);
+      const offsetLeft = clampPopoverLeft(anchor.left, popW, hBounds.left, hBounds.right);
+      pop.style.setProperty('--hx-picker-left', `${offsetLeft}px`);
+      const originX = Math.max(12, Math.min(popW - 12, 16 - offsetLeft));
+      pop.style.setProperty('--hx-picker-origin-x', `${originX}px`);
+    }
+    let height = pane.scrollHeight;
     if (anchor) {
       const bounds = visibleBounds(anchorRef.current);
       const above = anchor.top - bounds.top - POP_GAP - POP_EDGE;
@@ -572,6 +636,19 @@ const ModelPicker = ({
       height = Math.min(height, room);
     }
     pop.style.height = `${height}px`;
+  };
+
+  useLayoutEffect(placePopover);
+
+  useEffect(() => {
+    if (!open) return;
+    window.addEventListener('resize', placePopover);
+    const vv = window.visualViewport;
+    vv?.addEventListener('resize', placePopover);
+    return () => {
+      window.removeEventListener('resize', placePopover);
+      vv?.removeEventListener('resize', placePopover);
+    };
   });
 
   const stepAt = (x: number) => {
@@ -653,7 +730,7 @@ const ModelPicker = ({
     const outWin = limitWindows.find((w) => leftOf(w.window) <= 0);
     return outWin ? formatReset(outWin.window.resetsAt, nowSec) : '';
   })();
-  const limitsTip = limitWindows.map((w) => `${windowShort(w.kind)} ${leftOf(w.window)}%`).join(' · ');
+  const limitsTip = limitWindows.map((w) => `${windowName(w.kind)} ${leftOf(w.window)}%`).join(' · ');
   const limitWarn = limitWindows.some((w) => leftOf(w.window) <= 10);
   const activeAccount = accounts?.active ?? null;
   const activeAccountLabel = activeAccount
@@ -800,12 +877,55 @@ const ModelPicker = ({
   const shownProvModels = showOlder ? [...primaryProvModels, ...olderProvModels] : primaryProvModels;
   const showAllModelsRow = !singleAgentOnly && (groups.length > 1 || addableEntries.length > 0 || !!extra);
 
+  const windowsForTarget = (target: IPickerAgent) => {
+    if (agentKey(target) === choiceAgentKey(value) && limitWindows.length > 0) {
+      return {
+        windows: limitWindows,
+        updatedAt: limits?.state === 'ready' ? toEpochSec(limits.limits?.updatedAt) : undefined,
+        accountLabel: activeAccountLabel,
+      };
+    }
+    const owner = limitsOwnerOf({ provider: target.provider, profile: target.profile ?? null });
+    if (allLimits && owner) {
+      const provLim = limitsOfOwner(allLimits, owner);
+      if (provLim) {
+        const wins = windowsOf(provLim, nowSec);
+        if (wins.length > 0) {
+          return {
+            windows: wins,
+            updatedAt: toEpochSec(provLim.updatedAt),
+            accountLabel: provLim.plan ?? undefined,
+          };
+        }
+      }
+    }
+    if (limits?.state === 'ready' && limits.others && owner) {
+      const match = limits.others.find((o) =>
+        owner.profile === null
+          ? o.provider === owner.provider && o.name === null
+          : o.key === owner.profile || o.name === target.short,
+      );
+      if (match) {
+        const wins = windowsOf(match.limits, nowSec);
+        if (wins.length > 0) {
+          return {
+            windows: wins,
+            updatedAt: toEpochSec(match.limits.updatedAt),
+            accountLabel: match.limits.plan ?? undefined,
+          };
+        }
+      }
+    }
+    return null;
+  };
+
   const renderModelRow = (target: IPickerAgent, m: AgentModel, idx: number, showLogo: boolean) => {
     const across = crosses(target);
     const selected = isChosen(target, m);
     const waitingMedia = !!target.profile && !!mediaMachine && media === null;
     const disabled = (frozen && !across) || waitingMedia;
-    const rowOut = hasLimits && limitOut && agentKey(target) === choiceAgentKey(value);
+    const rowLim = windowsForTarget(target);
+    const rowOut = Boolean(rowLim && rowLim.windows.some((w) => leftOf(w.window) <= 0));
     const accKey = target.profile ?? target.provider;
     const rawAccTag = showLogo ? accounts?.labelByKey[accKey] : undefined;
     const accTag = rawAccTag === 'auto' ? t('next.picker.accountAutoShort') : rawAccTag;
@@ -843,14 +963,15 @@ const ModelPicker = ({
             {m.label}
             {accTag && <span className="hx-pk__acc">{accTag}</span>}
           </span>
-          {hasLimits && agentKey(target) === choiceAgentKey(value) && (
+          {rowLim && (
             <span className="hx-pk__limw">
               <LimitRingChip
                 name={target.short}
-                windows={limitWindows}
+                windows={rowLim.windows}
                 nowSec={nowSec}
                 mini
-                accountLabel={activeAccountLabel}
+                accountLabel={rowLim.accountLabel}
+                updatedAt={rowLim.updatedAt}
               />
             </span>
           )}
@@ -898,15 +1019,6 @@ const ModelPicker = ({
           </span>
         )}
         <i className="hx-agent" data-agent={agentMark(agent)} aria-hidden="true" />
-        {ultracode && (
-          <i
-            className="hx-icon hx-model__ultra"
-            data-i="workflow"
-            data-size="sm"
-            role="img"
-            aria-label={t('next.picker.ultracode')}
-          />
-        )}
         {fast && (
           <i
             className="hx-icon hx-model__fast"
@@ -1018,20 +1130,11 @@ const ModelPicker = ({
                     (() => {
                       const n = stops.length;
                       const idx = Math.max(0, step);
-                      const rightEdge = effortEdge(n - idx - 1, n);
-                      const pillStyle: CSSProperties = {
-                        ...stretchThumbStyle(idx, n, thumbDir.effort),
-                        left: effortEdge(idx, n),
-                        right: rightEdge,
-                      };
-                      const fillStyle: CSSProperties = {
-                        width: `calc(100% - 3px - ${rightEdge})`,
-                        transition: `width ${thumbDir.effort < 0 ? '500ms cubic-bezier(0.3, 1.15, 0.5, 1)' : LEAD_EASE}`,
-                      };
                       return (
                         <div
                           ref={sliderRef}
                           className={`hx-esl hx-effort${eslDown ? ' is-down' : ''}`}
+                          style={effortThumbStyle(idx, n, thumbDir.effort)}
                           tabIndex={frozen ? -1 : 0}
                           data-n={n}
                           data-p={step < 0 ? undefined : step}
@@ -1049,7 +1152,7 @@ const ModelPicker = ({
                           onPointerUp={onSliderUp}
                           onPointerCancel={onSliderUp}
                         >
-                          <div className="hx-esl__fill" style={fillStyle} />
+                          <div className="hx-esl__fill" />
                           {stops.map((stop, i) => (
                             <button
                               key={stop}
@@ -1065,7 +1168,8 @@ const ModelPicker = ({
                               }}
                             />
                           ))}
-                          <div className="hx-esl__pill" style={pillStyle} aria-hidden="true">
+                          <div className="hx-esl__pill" aria-hidden="true" />
+                          <div className="hx-esl__labels" aria-hidden="true">
                             {stops.map((stop, i) => (
                               <span
                                 key={stop}
@@ -1092,9 +1196,8 @@ const ModelPicker = ({
                   <div className="hx-pk__lbl">
                     <Icon name="shield-check" size="sm" />
                     <span>{t('next.picker.permissionLabel')}</span>
-                    <InfoHintIcon text={t('next.picker.permissionHelp')} />
+                    <InfoHintIcon text={`${permissionScope} ${t('next.picker.permissionHelp')}`} />
                   </div>
-                  <div className="hx-pk__scope">{permissionScope}</div>
                   <div className="hx-pk__seg" role="radiogroup" aria-label={t('next.picker.permissionLabel')}>
                     <div
                       className="hx-pk__seg-th"
@@ -1164,19 +1267,7 @@ const ModelPicker = ({
                         </span>
                         <span className="hx-pk__sw" aria-hidden="true" />
                       </button>
-                    ) : (
-                      <div className="hx-pk__row is-dis" aria-disabled="true">
-                        <Icon name="zap" size="sm" className="hx-pk__ic" />
-                        <span className="hx-pk__nm2">
-                          <span>{t('next.picker.fastChip')}</span>
-                          <InfoHintIcon text={t('next.picker.fastHint')} />
-                        </span>
-                        <span className="hx-pk__side">
-                          {t('next.picker.fastUnavailable', { model: name })}
-                        </span>
-                        <span className="hx-pk__sw" aria-hidden="true" />
-                      </div>
-                    )}
+                    ) : null}
                     {ultracodeOffered && (
                       <button
                         type="button"
@@ -1215,8 +1306,8 @@ const ModelPicker = ({
                     <span className="hx-pk__logo">
                       <i className="hx-agent" data-agent="codex" aria-hidden="true" />
                     </span>
-                    <span className="hx-pk__nm">
-                      {extra.label} · {extra.sub}
+                    <span className="hx-pk__nm" title={extra.sub}>
+                      {extra.label}
                     </span>
                     <Icon name="chevron-right" size="sm" className="hx-pk__chev" />
                   </button>

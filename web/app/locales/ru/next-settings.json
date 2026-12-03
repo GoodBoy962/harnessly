@@ -747,9 +747,15 @@
   "next.settings.models.resetDay": "День",
   "next.settings.models.resetWeek": "Неделя",
   "next.settings.models.resetMonth": "Месяц",
+  "next.settings.models.resetAt": "в",
+  "next.settings.models.resetDayOfMonthAt": "числа в",
   "next.settings.models.resetRestore": "вернуть 03:00",
   "next.settings.models.bgWork": "Кто делает фоновую работу",
+  "next.settings.models.bgWorkFoot": "«Как сейчас» — делает агент чата. С отдельной моделью — всегда и без трат лимита подписки.",
   "next.settings.models.moreBg": "Все фоновые задачи",
+  "next.settings.speech.title": "Голос и медиа",
+  "next.settings.smart.asNow": "Как сейчас",
+  "next.settings.smart.off": "Выключено",
   "next.settings.agent.howItWorks": "Как работает",
   "next.settings.agent.advanced": "Для опытных",
   "next.settings.agent.advancedSub": "запасная модель, прокси, правила, переменные, безопасность",
@@ -784,5 +790,10 @@
   "next.settings.more.chrome": "Если Chrome не запускается",
   "next.settings.more.help": "Справка",
   "next.settings.more.account": "Аккаунт",
-  "next.settings.more.open": "Открыть"
+  "next.settings.more.open": "Открыть",
+  "next.settings.install": "Установить",
+  "next.settings.installing": "Ставим…",
+  "next.settings.installed": "Установлено",
+  "next.settings.agent.missing": "CLI не установлен на этой машине",
+  "next.settings.installCopied": "Нужны права администратора — команда скопирована"
 }

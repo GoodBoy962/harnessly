@@ -8,22 +8,14 @@ import type { AgentModel, AgentOptionKey, AgentOptionValue, AgentSettings } from
 import Icon from '@/next/ui/icon';
 
 /** Options kept on top in «Как работает» per HRN-1874; everything else folds under «Для опытных». */
-const PRIMARY_KEYS = new Set<string>([
-  'model',
-  'effort',
-  'reasoningEffort',
-  'permissionMode',
-  'approvalPolicy',
-  'autoMemory',
-]);
+const PRIMARY_KEYS = new Set<string>(['model', 'effort', 'permissionMode', 'approval', 'memory']);
 
 const PRIMARY_ICON: Readonly<Record<string, string>> = {
-  model: 'sparkles',
-  effort: 'brain',
-  reasoningEffort: 'brain',
-  permissionMode: 'shield',
-  approvalPolicy: 'shield',
-  autoMemory: 'book-open',
+  model: 'cpu',
+  effort: 'lightbulb',
+  permissionMode: 'shield-check',
+  approval: 'shield-check',
+  memory: 'bookmark-plus',
 };
 
 export interface IAgentSectionProps {

@@ -263,7 +263,7 @@ export interface ISidebarProps {
   machineReveal?: number;
   /** The agents' questions to people («People»), under the favorites; hidden on the rail. */
   people?: ReactNode;
-  /** The designs at work under «Sinopia Design»: the first five, then «Дальше»; null or empty shows none. */
+  /** The designs at work under «Sinopia Studio»: the first five, then «Дальше»; null or empty shows none. */
   designs?: ISidebarDesigns | null;
   /** The installed apps that are on in the person's chats, under «Приложения»; null shows the item with no rows. */
   apps?: ISidebarApps | null;
@@ -424,7 +424,7 @@ const NavItem = ({
   </div>
 );
 
-/** The designs under «Sinopia Design» folded by its chevron; per device. */
+/** The designs under «Sinopia Studio» folded by its chevron; per device. */
 const DESIGNS_FOLDED_KEY = 'hx-sidebar-designs-folded';
 
 const readDesignsFolded = (): boolean => {
@@ -525,7 +525,7 @@ const AppRows = ({
   );
 };
 
-/** The designs at work under «Sinopia Design»: five, then «Дальше» for the rest. */
+/** The designs at work under «Sinopia Studio»: five, then «Дальше» for the rest. */
 const DesignRows = ({
   designs,
   all,

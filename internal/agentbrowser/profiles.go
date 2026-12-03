@@ -551,3 +551,45 @@ func (s *ProfileStore) projectChanges(project string, access ProjectAccess) ([]s
 	}
 	return convs, nil
 }
+
+// DesktopProfileID is the profile of a desktop app's browser: one per computer, found again by its device id.
+func DesktopProfileID(device string) string { return "desktop-" + device }
+
+// EnsureDesktop returns the profile of the desktop app's browser of this device, adding it on its first connection.
+// A profile the person removed comes back on the app's next connection: turning the browser off in the app removes it.
+func (s *ProfileStore) EnsureDesktop(device, computer string) (Profile, error) {
+	id := DesktopProfileID(device)
+	if !profileID.MatchString(id) {
+		return Profile{}, errors.New("invalid desktop device id")
+	}
+	var p Profile
+	err := s.change(func(d *profileData) error {
+		if old, ok := d.Profiles[id]; ok {
+			p = old
+			return nil
+		}
+		computer = strings.Join(strings.Fields(computer), " ")
+		if runes := []rune(computer); len(runes) > 80 {
+			computer = string(runes[:80])
+		}
+		if computer == "" {
+			computer = "this computer"
+		}
+		name := "Browser on " + computer
+		taken := func(n string) bool {
+			for _, other := range d.Profiles {
+				if other.Name == n {
+					return true
+				}
+			}
+			return false
+		}
+		for n := 2; taken(name); n++ {
+			name = fmt.Sprintf("Browser on %s (%d)", computer, n)
+		}
+		p = Profile{ID: id, Name: name, Color: "#0ea5e9", Kind: "attached", CDP: DesktopScheme + device, CreatedAt: time.Now().UnixMilli()}
+		d.Profiles[id] = p
+		return nil
+	})
+	return p, err
+}

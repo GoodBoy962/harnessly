@@ -1,4 +1,4 @@
-//! The app's saved choices (`~/.harnessly-desktop/config.json`, shared with the Electron shell) and the start address.
+//! The app's saved choices (`~/.harnessly-desktop/config.json`, the Electron shell's file format) and the start address.
 
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -50,6 +50,16 @@ pub struct AppConfig {
     pub locale: Option<String>,
     #[serde(default)]
     pub deep_links: bool,
+    /// The agent's browser on this computer is on (browser_helper.rs).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub browser_helper: bool,
+    /// This computer's id for the runtime's profile of that browser.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device_id: Option<String>,
+    /// This computer as a device of a hub (device.rs); its key is in the keychain.
+    #[cfg(desktop)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device: Option<crate::device_link::DeviceConfig>,
     #[serde(flatten)]
     pub rest: HashMap<String, serde_json::Value>,
 }

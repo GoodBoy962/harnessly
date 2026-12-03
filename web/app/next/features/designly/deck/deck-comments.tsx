@@ -191,6 +191,7 @@ const CommentPopover = ({ root, draft, closing, phone, slide, onSend, onCancel }
       data-closing={closing ? '1' : '0'}
       role="dialog"
       aria-label={t('next.deck.comments.new')}
+      onClick={(event) => event.stopPropagation()}
     >
       <div className="hx-deck-cpop__a">
         <Icon name="locate" size="sm" />
@@ -236,7 +237,12 @@ const PickBar = ({
   onCancel: () => void;
 }) =>
   createPortal(
-    <div className="hx-deck-pickbar" data-closing={closing ? '1' : '0'} role="status">
+    <div
+      className="hx-deck-pickbar"
+      data-closing={closing ? '1' : '0'}
+      role="status"
+      onClick={(event) => event.stopPropagation()}
+    >
       {t('next.deck.comments.pickBar')}
       <button type="button" onClick={onCancel}>
         {t('next.deck.comments.cancel')}
@@ -252,6 +258,8 @@ export interface IDeckCommentLayerProps {
   comments: IDeckComments;
   /** Which block the board has under a point (percent of the slide): the popover's chip. Absent: no label. */
   hit?: (x: number, y: number) => Promise<string>;
+  /** True when the slide iframe's bridge handles live component hover & picking (`tk:pick`). */
+  boardPick?: boolean;
   /** ≤560: a comment is a sheet, and a finger held on the slide leaves one. */
   phone: boolean;
   /** The comment went to the runtime: the shell shows the panel's «Комментарии». */
@@ -270,6 +278,7 @@ export const DeckCommentLayer = ({
   slideIndex,
   comments,
   hit,
+  boardPick = false,
   phone,
   onAdded,
   submit,
@@ -316,25 +325,28 @@ export const DeckCommentLayer = ({
 
   const pins = comments.items ? pinsOf(comments.items, slideIndex) : [];
   const ringVars = useVars<HTMLDivElement>({ '--x': `${ring?.px ?? 0}%`, '--y': `${ring?.py ?? 0}%` });
+  const capturePick = pick.picking && !boardPick;
   return (
-    <div
-      ref={layer}
-      className="hx-deck-clayer"
-      data-pick={pick.picking ? '1' : undefined}
-      onClick={pick.picking ? (event) => void onPick(event) : undefined}
-    >
-      {pins.map((p) => (
-        <Pin key={p.key} x={p.x ?? 0} y={p.y ?? 0} n={p.n} />
-      ))}
-      {draft.value && <Pin x={draft.value.x} y={draft.value.y} n={nextNumber(comments.items ?? [])} />}
-      {ring && (
-        <div ref={ringVars} className="hx-deck-press">
-          <svg viewBox="0 0 64 64" aria-hidden="true">
-            <circle className="track" cx="32" cy="32" r="28" />
-            <circle className="fill" cx="32" cy="32" r="28" />
-          </svg>
-        </div>
-      )}
+    <>
+      <div
+        ref={layer}
+        className="hx-deck-clayer"
+        data-pick={capturePick ? '1' : undefined}
+        onClick={capturePick ? (event) => void onPick(event) : undefined}
+      >
+        {pins.map((p) => (
+          <Pin key={p.key} x={p.x ?? 0} y={p.y ?? 0} n={p.n} />
+        ))}
+        {draft.value && <Pin x={draft.value.x} y={draft.value.y} n={nextNumber(comments.items ?? [])} />}
+        {ring && (
+          <div ref={ringVars} className="hx-deck-press">
+            <svg viewBox="0 0 64 64" aria-hidden="true">
+              <circle className="track" cx="32" cy="32" r="28" />
+              <circle className="fill" cx="32" cy="32" r="28" />
+            </svg>
+          </div>
+        )}
+      </div>
       {root && bar.value && (
         <PickBar
           root={root}
@@ -354,6 +366,6 @@ export const DeckCommentLayer = ({
           onCancel={() => closeDeckDraft(artifact)}
         />
       )}
-    </div>
+    </>
   );
 };

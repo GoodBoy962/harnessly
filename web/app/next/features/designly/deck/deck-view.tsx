@@ -264,6 +264,8 @@ const DeckView = (props: IDeckViewProps) => {
   const post = (message: TDeckHostMessage) => postDeck(frameRef.current, src, message);
   const pick = useDeckPick(id);
   const picking = pick.picking;
+  const [bridgedSrc, setBridgedSrc] = useState<string | null>(null);
+  const bridged = src !== null && bridgedSrc === src;
   const [kitLayouts, setKitLayouts] = useState<readonly IKitLayout[]>([]);
   useEffect(() => {
     const abort = new AbortController();
@@ -643,6 +645,7 @@ const DeckView = (props: IDeckViewProps) => {
         setBoard({ w: message.w, h: message.h });
         setSteps(message.steps);
         setPainted((v) => v + 1);
+        setBridgedSrc(src);
         return;
       case 'hover':
         if (drag !== null || !edit || picking) return;
@@ -722,12 +725,19 @@ const DeckView = (props: IDeckViewProps) => {
       case 'press':
         feedDeckRing(id, message.phase === DECK_PRESS.ring ? percentOf(message.x, message.y) : null);
         return;
+      case 'pick-off':
+        stopDeckPick(id);
+        return;
       case 'held': {
         feedDeckRing(id, null);
         if (!commentable) return;
         const at = percentOf(message.x, message.y);
         const near = screenOf(message.x, message.y);
-        void hit(at.px, at.py).then((label) => openDeckDraft(id, { x: at.px, y: at.py, label, at: near }));
+        if (message.label) {
+          openDeckDraft(id, { x: at.px, y: at.py, label: message.label, at: near });
+        } else {
+          void hit(at.px, at.py).then((label) => openDeckDraft(id, { x: at.px, y: at.py, label, at: near }));
+        }
         return;
       }
       default:
@@ -835,8 +845,14 @@ const DeckView = (props: IDeckViewProps) => {
     post({ type: 'tk:deck-live', on: true });
     post({ type: 'tk:images', on: imagesOn, scale: frameScale(frameRef.current) });
     if (mode !== null) post({ type: 'tk:deck', on: true, mode });
+    post({ type: 'tk:pick', on: picking });
     if (playing) post({ type: 'tk:deck-step', n: playStep });
   };
+  useEffect(() => {
+    if (bridged) post({ type: 'tk:pick', on: picking });
+    // post reads the current frame ref; only bridge readiness, pick mode and slide changes matter.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [bridged, picking, src]);
   // The boards of the other slides are loaded ahead once the slide on screen is drawn, its neighbours first,
   // and stay loaded (warm.ts); a recording takes the processor for itself, and a slide being made holds the stage, so
   // nothing new loads meanwhile. A board loaded ahead is told the mode, so that it says when it is drawn.
@@ -1092,6 +1108,7 @@ const DeckView = (props: IDeckViewProps) => {
                 slideIndex={index}
                 comments={comments}
                 hit={hit}
+                boardPick={bridged}
                 phone={phone}
                 onAdded={() => {
                   if (edit) openPanel(DECK_TAB.comments);

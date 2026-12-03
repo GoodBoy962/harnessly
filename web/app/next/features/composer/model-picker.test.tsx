@@ -140,10 +140,10 @@ describe('ultracode in the picker', () => {
     expect(pill.dataset.ultracode).toBeUndefined();
   });
 
-  it('marks the pill apart from «model · depth», which reads as before', () => {
+  it("keeps «model · depth» on the pill; Ultracode is the composer's own chip, not a mark on the pill", () => {
     const { pill } = open(choice({ ultracode: true }));
     expect(pill.dataset.ultracode).toBe('true');
-    expect(pill.querySelector('.hx-model__ultra')?.getAttribute('aria-label')).toBe('Ultracode');
+    expect(pill.querySelector('.hx-model__ultra')).toBeNull();
     expect(pill.querySelector('.hx-model__name')?.textContent).toBe('Opus 5.5');
     expect(pill.querySelector('.hx-model__effort')?.textContent).toBe('Medium');
     cleanup();
@@ -373,6 +373,42 @@ describe('the limit on the pill (HRN-1496)', () => {
     act(() => view.container.querySelector<HTMLButtonElement>('.hx-model')?.click());
     expect(view.container.querySelector('.hx-pk__lim')).toBeNull();
   });
+
+  it('opens the Models list cleanly with per-provider allLimits even when updatedAt is in ms or double-scaled', () => {
+    const codexAgent: IPickerAgent = {
+      ...agent,
+      provider: 'codex',
+      name: 'Codex',
+      short: 'Codex',
+      models: [
+        { id: 'gpt-6.2', label: 'GPT-6.2', hint: '', efforts: ['medium', 'high'], defaultEffort: 'high' },
+      ],
+    };
+    const allLimits = {
+      claude: { ...limits.limits, updatedAt: Date.now() },
+      codex: {
+        ...limits.limits,
+        updatedAt: Date.now() * 1000,
+        fiveHour: { usedPct: 30, resetsAt: now + 3600, forecast: null },
+      },
+      profiles: {},
+      claudeSpend: null,
+    };
+    const view = render(
+      <ModelPicker
+        value={choice()}
+        agents={[agent, codexAgent]}
+        locked={false}
+        onChange={vi.fn()}
+        limits={{ ...limits, limits: { ...limits.limits, updatedAt: Date.now() * 1000 } }}
+        allLimits={allLimits}
+      />,
+    );
+    act(() => view.container.querySelector<HTMLButtonElement>('.hx-model')?.click());
+    act(() => view.container.querySelector<HTMLButtonElement>('.hx-picker__center')?.click());
+    const rings = view.container.querySelectorAll('[data-pane="models"] .hx-pk__lim');
+    expect(rings.length).toBeGreaterThanOrEqual(2);
+  });
 });
 
 describe('scope of the permission mode and the catalog of the models (GitHub #124)', () => {
@@ -389,8 +425,8 @@ describe('scope of the permission mode and the catalog of the models (GitHub #12
       <ModelPicker value={choice({ provider: 'codex' })} agents={[codex]} locked onChange={vi.fn()} />,
     );
     act(() => view.container.querySelector<HTMLButtonElement>('.hx-model')?.click());
-    expect(view.getByText(/Machine default: Auto/)).toBeTruthy();
-    expect(view.queryByText(/This session:/)).toBeNull();
+    expect(view.getByLabelText(/Machine default: Auto/)).toBeTruthy();
+    expect(view.queryByLabelText(/This session:/)).toBeNull();
     cleanup();
     const fresh = render(
       <ModelPicker
@@ -401,7 +437,7 @@ describe('scope of the permission mode and the catalog of the models (GitHub #12
       />,
     );
     act(() => fresh.container.querySelector<HTMLButtonElement>('.hx-model')?.click());
-    expect(fresh.getByText(/Machine default: Auto/)).toBeTruthy();
+    expect(fresh.getByLabelText(/Machine default: Auto/)).toBeTruthy();
   });
   it('shows the mode the session was started in, not the default changed since', () => {
     const view = render(
@@ -414,7 +450,7 @@ describe('scope of the permission mode and the catalog of the models (GitHub #12
       />,
     );
     act(() => view.container.querySelector<HTMLButtonElement>('.hx-model')?.click());
-    expect(view.getByText(/This session: Ask/)).toBeTruthy();
+    expect(view.getByLabelText(/This session: Ask/)).toBeTruthy();
   });
   it('keeps the current mode in the session label while a different mode awaits confirmation', () => {
     const view = render(
@@ -427,7 +463,7 @@ describe('scope of the permission mode and the catalog of the models (GitHub #12
       />,
     );
     act(() => view.container.querySelector<HTMLButtonElement>('.hx-model')?.click());
-    expect(view.getByText(/This session: Ask/)).toBeTruthy();
+    expect(view.getByLabelText(/This session: Ask/)).toBeTruthy();
     expect(view.getByText(/Changes once the agent confirms/)).toBeTruthy();
     expect(view.getByRole('radio', { name: 'Auto' }).getAttribute('aria-checked')).toBe('true');
   });

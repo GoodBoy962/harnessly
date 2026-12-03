@@ -1,10 +1,25 @@
 //! Harnessly native shell: one window per view of a Harnessly runtime or hub, the same web page the browser shows.
 
+mod browser_helper;
+mod browser_helper_bridge;
 mod config;
 mod deeplink;
 #[cfg(desktop)]
+mod device;
+#[cfg(desktop)]
+mod device_link;
+mod dropped_files;
+mod hotkey;
+mod keychain;
+#[cfg(desktop)]
 mod local_runtime;
+mod notification_clicks;
 mod pane_browser;
+#[cfg(desktop)]
+mod resources;
+mod tray;
+#[cfg(desktop)]
+mod updates;
 mod url_policy;
 mod window_state;
 
@@ -27,8 +42,17 @@ use window_state::Rect;
 const BRIDGE: &str = include_str!("bridge.js");
 const MIN_SIZE: (f64, f64) = (800.0, 500.0);
 const DARK_BACKGROUND: tauri::window::Color = tauri::window::Color(9, 9, 11, 255);
-/// The commands a page of the configured origin may call (`window.electronAPI`).
-const BRIDGE_PERMISSIONS: [&str; 13] = [
+/// The commands a page of the configured origin may call (the shell's bridge, bridge.js).
+const BRIDGE_PERMISSIONS: [&str; 32] = [
+    "allow-connect",
+    "allow-dropped-files",
+    "allow-get-system-resources",
+    "allow-check-for-updates",
+    "allow-install-update",
+    "allow-set-tray-status",
+    "allow-device-token-set",
+    "allow-device-token-get",
+    "allow-device-token-clear",
     "allow-open-external",
     "allow-show-notification",
     "allow-open-new-window",
@@ -42,6 +66,17 @@ const BRIDGE_PERMISSIONS: [&str; 13] = [
     "allow-pane-browser-history",
     "allow-pane-browser-close",
     "allow-pane-browser-act",
+    // push.token and push.open of the iOS app (plugins/push); nothing answers them on other systems.
+    "harnessly-push:default",
+    "allow-browser-helper-status",
+    "allow-browser-helper-enable",
+    "allow-browser-helper-send",
+    "allow-device-begin",
+    "allow-device-finish",
+    "allow-device-status",
+    "allow-device-set-grants",
+    "allow-device-choose-folder",
+    "allow-device-forget",
 ];
 #[cfg(any(windows, target_os = "android"))]
 const APP_PAGE: &str = "http://tauri.localhost/index.html";
@@ -170,10 +205,24 @@ fn work_areas(app: &AppHandle) -> Vec<Rect> {
 }
 
 /// The bridge, told whether the pane's browser may open sites on this computer (HARNESSLY_DESKTOP_PANE_BROWSER=0 keeps
-/// the page's own browser, the machine's).
-fn bridge_script(env: &HashMap<String, String>) -> String {
+/// the page's own browser, the machine's), and which shell it runs in: `window.harnessly.ready()` answers it and the
+/// page compares the version with its manifest's minShell (HRN-1898).
+fn bridge_script(env: &HashMap<String, String>, version: &str) -> String {
     let on = pane_browser_enabled(env);
-    format!("window.__HARNESSLY_PANE_BROWSER__={on};\n{BRIDGE}")
+    let helper = browser_helper_bridge::available();
+    format!(
+        "window.__HARNESSLY_PANE_BROWSER__={on};window.__HARNESSLY_BROWSER_HELPER__={helper};\nwindow.__HARNESSLY_SHELL__={};\n{BRIDGE}",
+        shell_info(version)
+    )
+}
+
+fn shell_info(version: &str) -> serde_json::Value {
+    serde_json::json!({
+        "kind": "tauri",
+        "version": version,
+        "os": std::env::consts::OS,
+        "arch": std::env::consts::ARCH,
+    })
 }
 
 fn pane_browser_enabled(env: &HashMap<String, String>) -> bool {
@@ -203,7 +252,7 @@ fn create_window(app: &AppHandle, url: Option<&str>) -> tauri::Result<WebviewWin
         .title("Harnessly")
         .inner_size(width, height)
         .min_inner_size(MIN_SIZE.0, MIN_SIZE.1)
-        .initialization_script(bridge_script(&shell.env))
+        .initialization_script(bridge_script(&shell.env, &app.package_info().version.to_string()))
         // The page handles dropped files itself, as in a browser.
         .disable_drag_drop_handler()
         .on_navigation(move |target| match url_policy::navigation(target) {
@@ -341,6 +390,9 @@ async fn startup(app: AppHandle, webview: Webview) -> Result<Option<Vec<String>>
 
 #[tauri::command]
 fn connect(app: AppHandle, webview: Webview, url: String) -> bool {
+    if !is_trusted_webview(&app, &webview) {
+        return false;
+    }
     let Some(url) = config::normalize_remote_url(&url) else { return false };
     let shell = app.state::<Shell>();
     shell.update_config(|cfg| {
@@ -393,7 +445,7 @@ fn use_local(app: AppHandle) {
     *shell.current_url.lock().unwrap() = None;
 }
 
-// ── window.electronAPI ───────────────────────────────────────────────────────────────────────────────────────────
+// ── the page's bridge ───────────────────────────────────────────────────────────────────────────────────────────
 
 #[tauri::command]
 fn open_external(app: AppHandle, webview: Webview, url: String) {
@@ -404,14 +456,190 @@ fn open_external(app: AppHandle, webview: Webview, url: String) {
 }
 
 #[tauri::command]
-fn show_notification(app: AppHandle, webview: Webview, title: String, body: String) -> bool {
+fn show_notification(
+    app: AppHandle,
+    webview: Webview,
+    title: String,
+    body: String,
+    chat: Option<String>,
+    url: Option<String>,
+) -> bool {
     if !is_trusted_webview(&app, &webview) {
         return false;
     }
     if app.windows().values().any(|w| w.is_focused().unwrap_or(false)) {
         return false;
     }
-    app.notification().builder().title(title).body(body).show().is_ok()
+    let click = notification_clicks::Click {
+        label: webview.label().to_string(),
+        chat: notification_clicks::clean(chat),
+        url: notification_clicks::clean(url),
+    };
+    let id = app.state::<notification_clicks::Owners>().remember(click);
+    app.notification().builder().id(id).title(title).body(body).show().is_ok()
+}
+
+/// A click on a notification brings back the window that showed it (or the first one) and tells its page which chat
+/// to open.
+fn on_notification_click(app: &AppHandle, id: Option<i32>) {
+    let click = id.and_then(|id| app.state::<notification_clicks::Owners>().owner(id)).unwrap_or_default();
+    let view = app.get_webview(&click.label).or_else(|| primary_window(app));
+    let Some(view) = view else { return };
+    bring_forward(&view);
+    dispatch(&view, "harnessly:notification-click", &click.detail());
+}
+
+fn bring_forward(view: &Webview) {
+    let window = view.window();
+    let _ = window.show();
+    let _ = window.unminimize();
+    let _ = window.set_focus();
+}
+
+/// A window event of the bridge (bridge.js turns it into the page's `harnessly.on(...)` event).
+fn dispatch(view: &Webview, name: &str, detail: &serde_json::Value) {
+    let name = serde_json::Value::from(name);
+    let _ = view.eval(format!("window.dispatchEvent(new CustomEvent({name}, {{ detail: {detail} }}))"));
+}
+
+/// The quick prompt (the global hotkey, the tray): the window forward on a new chat's prompt.
+fn quick_prompt(app: &AppHandle) {
+    let Some(view) = primary_window(app) else { return };
+    bring_forward(&view);
+    dispatch(&view, "harnessly:quick-prompt", &serde_json::json!({}));
+}
+
+/// A chat picked in the tray opens in the window.
+fn open_chat(app: &AppHandle, chat: &str) {
+    let Some(view) = primary_window(app) else { return };
+    bring_forward(&view);
+    dispatch(&view, "harnessly:chat-open", &serde_json::json!({ "chat": chat }));
+}
+
+#[cfg(desktop)]
+fn on_tray_menu(app: &AppHandle, id: &str) {
+    match id {
+        tray::OPEN => {
+            if let Some(view) = primary_window(app) {
+                bring_forward(&view);
+            }
+        }
+        tray::QUICK => quick_prompt(app),
+        tray::CHECK_UPDATES => {
+            let app = app.clone();
+            tauri::async_runtime::spawn(async move {
+                if let Err(err) = updates::check(&app).await {
+                    eprintln!("[native] update check: {err}");
+                }
+            });
+        }
+        tray::RESTART_TO_UPDATE => {
+            updates::install_now(app);
+        }
+        tray::QUIT => app.exit(0),
+        other => {
+            if let Some(chat) = tray::chat_of(other) {
+                open_chat(app, chat);
+            }
+        }
+    }
+}
+
+/// What the page's chats are doing, for the menu-bar icon (`tray.status`).
+#[tauri::command]
+fn set_tray_status(app: AppHandle, webview: Webview, status: tray::Status) {
+    if !is_trusted_webview(&app, &webview) {
+        return;
+    }
+    #[cfg(desktop)]
+    tray::refresh(&app, Some(status));
+    #[cfg(not(desktop))]
+    let _ = status;
+}
+
+/// Installs the downloaded update and restarts into it; false when none is downloaded yet (`updates.install`).
+#[tauri::command]
+fn install_update(app: AppHandle, webview: Webview) -> bool {
+    if !is_trusted_webview(&app, &webview) {
+        return false;
+    }
+    #[cfg(desktop)]
+    return updates::install_now(&app);
+    #[cfg(not(desktop))]
+    false
+}
+
+/// The server origin of the calling page: the device token belongs to it alone. The app's own page has none.
+fn token_origin(app: &AppHandle, webview: &Webview) -> Option<String> {
+    if !is_trusted_webview(app, webview) {
+        return None;
+    }
+    let url = webview.url().ok()?;
+    if url.scheme() != "https" && url.scheme() != "http" {
+        return None;
+    }
+    origin_of(url.as_str())
+}
+
+fn tokens_dir(app: &AppHandle) -> PathBuf {
+    let shell = app.state::<Shell>();
+    shell.config_path.parent().map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."))
+}
+
+/// Keeps the device token of the page's server in the system keychain (`device.token.set`).
+#[tauri::command]
+fn device_token_set(app: AppHandle, webview: Webview, token: String) -> bool {
+    let Some(origin) = token_origin(&app, &webview) else { return false };
+    if !keychain::valid_token(&token) {
+        return false;
+    }
+    keychain::set(&tokens_dir(&app), &origin, &token).map_err(|e| eprintln!("[native] keychain: {e}")).is_ok()
+}
+
+/// The device token of the page's server, if one is kept (`device.token.get`).
+#[tauri::command]
+fn device_token_get(app: AppHandle, webview: Webview) -> Option<String> {
+    let origin = token_origin(&app, &webview)?;
+    keychain::get(&tokens_dir(&app), &origin).map_err(|e| eprintln!("[native] keychain: {e}")).ok().flatten()
+}
+
+/// Forgets the device token of the page's server (`device.token.clear`).
+#[tauri::command]
+fn device_token_clear(app: AppHandle, webview: Webview) -> bool {
+    let Some(origin) = token_origin(&app, &webview) else { return false };
+    keychain::clear(&tokens_dir(&app), &origin).map_err(|e| eprintln!("[native] keychain: {e}")).is_ok()
+}
+
+/// The files of the drag in progress (or the last one), for getPathForFile; see dropped_files.rs.
+#[tauri::command]
+fn dropped_files(app: AppHandle, webview: Webview) -> Vec<dropped_files::DroppedFile> {
+    if !is_trusted_webview(&app, &webview) {
+        return Vec::new();
+    }
+    dropped_files::dragged()
+}
+
+#[tauri::command]
+fn get_system_resources(app: AppHandle, webview: Webview) -> Option<serde_json::Value> {
+    if !is_trusted_webview(&app, &webview) {
+        return None;
+    }
+    #[cfg(desktop)]
+    return serde_json::to_value(app.state::<resources::Meter>().read()).ok();
+    #[cfg(not(desktop))]
+    None
+}
+
+/// The newer version of the shell, when the update feed has one (its download starts); None without a feed.
+#[tauri::command]
+async fn check_for_updates(app: AppHandle, webview: Webview) -> Result<Option<String>, String> {
+    if !is_trusted_webview(&app, &webview) {
+        return Ok(None);
+    }
+    #[cfg(desktop)]
+    return updates::check(&app).await;
+    #[cfg(not(desktop))]
+    Ok(None)
 }
 
 #[tauri::command]
@@ -542,6 +770,8 @@ pub fn run() {
     let mut builder = tauri::Builder::default();
     #[cfg(desktop)]
     {
+        builder = builder.plugin(tauri_plugin_updater::Builder::new().build());
+        builder = builder.plugin(tauri_plugin_global_shortcut::Builder::new().build());
         builder = builder.plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
             // A deep link in argv reaches on_open_url through the deep-link feature of this plugin.
             if let Some(window) = primary_window(app).map(|v| v.window()) {
@@ -555,12 +785,21 @@ pub fn run() {
         .plugin(tauri_plugin_deep_link::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_harnessly_push::init())
         .invoke_handler(tauri::generate_handler![
             startup,
             connect,
             recent_servers,
             forget_server,
             use_local,
+            dropped_files,
+            get_system_resources,
+            check_for_updates,
+            install_update,
+            set_tray_status,
+            device_token_set,
+            device_token_get,
+            device_token_clear,
             open_external,
             show_notification,
             open_new_window,
@@ -574,6 +813,21 @@ pub fn run() {
             pane_browser::pane_browser_history,
             pane_browser::pane_browser_close,
             pane_browser::pane_browser_act,
+            browser_helper_bridge::browser_helper_status,
+            browser_helper_bridge::browser_helper_enable,
+            browser_helper_bridge::browser_helper_send,
+            #[cfg(desktop)]
+            device::device_begin,
+            #[cfg(desktop)]
+            device::device_finish,
+            #[cfg(desktop)]
+            device::device_status,
+            #[cfg(desktop)]
+            device::device_set_grants,
+            #[cfg(desktop)]
+            device::device_choose_folder,
+            #[cfg(desktop)]
+            device::device_forget,
         ])
         .setup(|app| {
             let handle = app.handle().clone();
@@ -581,7 +835,28 @@ pub fn run() {
             let path = config_path(&handle, &env);
             let cfg = std::fs::read_to_string(&path).map(|raw| config::parse_app_config(&raw)).unwrap_or_default();
             let deep_links = config::deep_links_enabled(&cfg, &env);
+            // The agent's browser lives beside config.json; nothing is there until the person turns it on.
+            let browser_root = path.parent().map(|dir| dir.join("browser")).unwrap_or_else(|| PathBuf::from("browser"));
+            app.manage(browser_helper_bridge::Browser::new(browser_root));
             app.manage(pane_browser::Panes::default());
+            app.manage(notification_clicks::Owners::default());
+            #[cfg(desktop)]
+            {
+                app.manage(resources::Meter::default());
+                app.manage(tray::Tray::default());
+                let pending = updates::Pending::default();
+                pending.configure(updates::feed(&env, !cfg!(debug_assertions)));
+                app.manage(pending);
+            }
+            let click_handle = handle.clone();
+            let _ = app.notification().on_action(move |action| {
+                if action.action_id() != "tap" {
+                    return;
+                }
+                let id = action.notification().map(|n| n.id());
+                let app = click_handle.clone();
+                let _ = click_handle.run_on_main_thread(move || on_notification_click(&app, id));
+            });
             app.manage(Shell {
                 config_path: path,
                 config: Mutex::new(cfg),
@@ -595,6 +870,13 @@ pub fn run() {
                 quitting: AtomicBool::new(false),
                 dirty: Mutex::new(HashSet::new()),
             });
+            // The hub's agents reach this computer through its own link, open with the window closed (device.rs).
+            #[cfg(desktop)]
+            {
+                let dir = app.state::<Shell>().config_path.parent().map(PathBuf::from).unwrap_or_default();
+                app.manage(device::Device::new(dir));
+                device::resume(&handle);
+            }
 
             #[cfg(target_os = "macos")]
             {
@@ -626,6 +908,15 @@ pub fn run() {
             }
 
             create_window(&handle, None)?;
+            #[cfg(desktop)]
+            {
+                if let Err(err) = tray::create(&handle, on_tray_menu) {
+                    eprintln!("[native] tray: {err}");
+                }
+                let hotkey = app.state::<Shell>().config().rest.get(hotkey::CONFIG_KEY).cloned();
+                hotkey::register(&handle, hotkey.as_ref(), quick_prompt);
+                updates::start(handle.clone());
+            }
             start_state_saver(handle);
             Ok(())
         })
@@ -655,6 +946,9 @@ pub fn run() {
             app.state::<Shell>().quitting.store(true, Ordering::SeqCst);
         }
         RunEvent::Exit => {
+            app.state::<browser_helper_bridge::Browser>().stop();
+            #[cfg(desktop)]
+            updates::install_on_quit(app);
             #[cfg(desktop)]
             if let Some(mut rt) = app.state::<Shell>().local_runtime.lock().unwrap().take() {
                 rt.stop();
@@ -673,4 +967,23 @@ pub fn run() {
         },
         _ => {}
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bridge_script_names_the_shell_before_the_bridge() {
+        let script = bridge_script(&HashMap::new(), "1.2.3");
+        let shell = script.find("window.__HARNESSLY_SHELL__={").expect("shell info");
+        let bridge = script.find("window.harnessly").expect("bridge");
+        assert!(shell < bridge);
+        assert!(script.contains("\"version\":\"1.2.3\""));
+        assert!(script.contains("\"kind\":\"tauri\""));
+        assert!(script.starts_with("window.__HARNESSLY_PANE_BROWSER__=true;"));
+        let env = HashMap::from([("HARNESSLY_DESKTOP_PANE_BROWSER".to_string(), "0".to_string())]);
+        let off = bridge_script(&env, "1.2.3");
+        assert!(off.starts_with("window.__HARNESSLY_PANE_BROWSER__=false;"));
+    }
 }

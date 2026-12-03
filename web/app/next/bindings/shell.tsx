@@ -28,6 +28,8 @@ import {
   type ComponentProps,
 } from 'react';
 import { appConfig } from '@/platform/config';
+import { HUB_MACHINE } from '@/next/core/net/machine';
+import { machinesStore } from '@/next/stores/machines';
 import { startMachineOf } from '@/next/bindings/start-machine';
 import { QueuedChatScreen } from '@/next/bindings/queued-chat';
 import { queuedChatId, queuedItemOf } from '@/next/commands/queued-chats';
@@ -72,6 +74,7 @@ import { BrowserProfileAskHost } from '@/next/bindings/browser-profile-asks';
 import { BrowserLoginAskHost } from '@/next/bindings/browser-login-asks';
 import { SecretAskHost } from '@/next/bindings/safe-asks';
 import { useNotices, useTabNoticeCount } from '@/next/bindings/notices';
+import { useDesktopShell } from '@/next/bindings/desktop-shell';
 import { useTurnSummaries } from '@/next/bindings/turn-summary';
 import SmartNoticeHost, { noticeQuiet } from '@/next/bindings/smart-notice';
 import { setHistoryPerson } from '@/next/stores/notice-history';
@@ -179,6 +182,8 @@ import {
 import { useAppUpdate } from '@/next/bindings/use-app-update';
 import { useRelease } from '@/next/bindings/use-release';
 import ReleaseNotice from '@/next/features/update/release-notice';
+import ShellNotice from '@/next/features/update/shell-notice';
+import { DesktopBrowserBoot } from '@/next/features/browser/desktop-browser-ui';
 import UpdateBanner from '@/next/features/update/update-banner';
 import RolloutBanner from '@/next/features/rollout/rollout-banner';
 import { usePushFirstVisit } from '@/next/bindings/push-first-visit';
@@ -944,6 +949,11 @@ const Shell = ({ owner }: IShellProps) => {
     now: route.kind,
     before: null,
   });
+  const lastNonSettingsRef = useRef<TRoute>(HOME);
+  useEffect(() => {
+    if (route.kind !== ROUTE.settings) lastNonSettingsRef.current = route;
+  }, [route]);
+  const isSettings = route.kind === ROUTE.settings;
   const screenBefore = screens.now !== route.kind ? screens.now : screens.before;
   if (screens.now !== route.kind) setScreens({ now: route.kind, before: screens.now });
   // A chat that opens from the start page: its field comes down from under the greeting, as in the design. From
@@ -1082,6 +1092,16 @@ const Shell = ({ owner }: IShellProps) => {
     toggleSearch: () => setSearchOpen((current) => !current),
     toggleRail,
     toggleNavigator: () => setNavigatorOpen((current) => !current && currentId !== null),
+  });
+
+  // The menu-bar icon, its chats and the quick prompt's hotkey of the desktop shell.
+  useDesktopShell({
+    chats: shownChats,
+    openChat,
+    newChat: () => {
+      resetHome();
+      navigate(HOME);
+    },
   });
 
   // The chat in sight, the open one or the one beside an app's page: its replies are no news.
@@ -1264,8 +1284,12 @@ const Shell = ({ owner }: IShellProps) => {
       : [];
   const more: readonly IMoreItem[] = [...moreBase, ...testItem];
 
-  // No machine runs the new runtime: nothing will load, the list is empty rather than a skeleton forever.
-  const noV2 = boot.k === 'ready' && boot.machines.length === 0;
+  // Only show the outdated-runtime notice when machines exist and every single one of them is outdated.
+  // Zero machines is a valid hub-only state (e.g. viewing Sinopia directly from the hub store).
+  const hasOutdated = useAll(machinesStore, (m) => [...m.values()].some((v) => v.runtime === 'outdated'));
+  const noV2 = boot.k === 'ready' && boot.machines.length === 0 && hasOutdated;
+  const noMachines = boot.k === 'ready' && boot.machines.length === 0 && !hasOutdated;
+  const designMachineId: MachineId | null = model.active ?? (noMachines ? HUB_MACHINE : null);
   const machineName = model.machine?.name ?? '';
   // A list that does not come says so, with a retry, instead of a skeleton for ever; the chats already listed stay
   // whatever the link does.
@@ -1384,9 +1408,9 @@ const Shell = ({ owner }: IShellProps) => {
         : null,
     [startOn, model.startMachines],
   );
-  // Sinopia Design makes a design on the open machine (its library is that machine's): picking another one in the
+  // Sinopia Studio makes a design on the open machine (its library is that machine's): picking another one in the
   // create screen's model popover opens that machine, so the new design shows up where the person is.
-  // The designs at work under «Sinopia Design»: read again whenever the person moves between screens.
+  // The designs at work under «Sinopia Studio»: read again whenever the person moves between screens.
   const workingDesigns = useWorkingDesigns(
     noV2 ? null : model.active,
     model.conversations,
@@ -1761,6 +1785,8 @@ const Shell = ({ owner }: IShellProps) => {
       <InstallOffer />
       <UpdateBanner available={update.available} onReload={update.reload} onDismiss={update.dismiss} />
       <ReleaseNotice release={update.available ? null : release.release} onDismiss={release.dismiss} />
+      <ShellNotice />
+      <DesktopBrowserBoot />
       <WhatsNew ready={boot.k === 'ready'} updating={update.available} />
       <LearnWelcome
         fresh={boot.k === 'ready' && model.chats !== null && model.chats.length === 0}
@@ -1837,17 +1863,20 @@ const Shell = ({ owner }: IShellProps) => {
 
   const frame = (
     <RailFrame
+      bare={isSettings}
       drawerOpen={drawerOpen}
       onDrawerChange={setDrawerOpen}
       sidebar={sidebar}
-      tabs={tabs.strip}
+      tabs={isSettings ? null : tabs.strip}
       aside={
-        <>
-          <Activity mode={boot.k !== 'failed' && !noV2 && paneLive ? 'visible' : 'hidden'}>
-            {pane.drawer}
-          </Activity>
-          {!(boot.k !== 'failed' && !noV2 && paneLive) && (homePane.drawer || null)}
-        </>
+        isSettings ? null : (
+          <>
+            <Activity mode={boot.k !== 'failed' && !noV2 && paneLive ? 'visible' : 'hidden'}>
+              {pane.drawer}
+            </Activity>
+            {!(boot.k !== 'failed' && !noV2 && paneLive) && (homePane.drawer || null)}
+          </>
+        )
       }
       overlays={overlays}
       textSize={me.k === 'ready' ? me.me.settings.textSize : undefined}
@@ -1985,8 +2014,8 @@ const Shell = ({ owner }: IShellProps) => {
       )}
       {boot.k !== 'failed' && !noV2 && route.kind === ROUTE.chat && term.panel}
       {boot.k !== 'failed' && !noV2 && route.kind === ROUTE.chat && pane.sideFloat}
-      {boot.k !== 'failed' && !noV2 && route.kind === ROUTE.designly && model.active && (
-        <DesignlyView key={model.active} machine={model.active} machines={designMachine} />
+      {boot.k !== 'failed' && !noV2 && route.kind === ROUTE.designly && designMachineId && (
+        <DesignlyView key={designMachineId} machine={designMachineId} machines={designMachine} />
       )}
       {boot.k !== 'failed' && !noV2 && route.kind === ROUTE.designlyNew && model.active && (
         <DesignlyView
@@ -2065,6 +2094,7 @@ const Shell = ({ owner }: IShellProps) => {
           item={route.item}
           name={name ?? login}
           onOpenDrawer={() => setDrawerOpen(true)}
+          onLeave={phone ? () => setDrawerOpen(true) : () => navigate(lastNonSettingsRef.current)}
         />
       )}
       {!hubFirst && route.kind === ROUTE.manage && <ManageScreen onOpen={navigate} />}
@@ -2091,19 +2121,22 @@ const Shell = ({ owner }: IShellProps) => {
             onOpenDrawer={() => setDrawerOpen(true)}
           />
         )}
-      {boot.k !== 'failed' && !noV2 && route.kind === ROUTE.site && !model.active && <SiteWait />}
-      {boot.k !== 'failed' && !noV2 && model.active && (
-        <KeptScreens
-          machine={model.active}
-          route={route}
-          activeId={tabs.activeId}
-          terminal={term.header}
-          onTermSlot={setTermSlot}
-          toolPane={pane.header}
-          open={designOpeners}
-          onOpenDrawer={() => setDrawerOpen(true)}
-        />
-      )}
+      {boot.k !== 'failed' && !noV2 && route.kind === ROUTE.site && !designMachineId && <SiteWait />}
+      {boot.k !== 'failed' &&
+        !noV2 &&
+        designMachineId &&
+        (model.active !== null || route.kind === ROUTE.site || route.kind === ROUTE.kit) && (
+          <KeptScreens
+            machine={designMachineId}
+            route={route}
+            activeId={tabs.activeId}
+            terminal={term.header}
+            onTermSlot={setTermSlot}
+            toolPane={pane.header}
+            open={designOpeners}
+            onOpenDrawer={() => setDrawerOpen(true)}
+          />
+        )}
       {boot.k !== 'failed' &&
         !noV2 &&
         (route.kind === ROUTE.site || route.kind === ROUTE.app) &&

@@ -108,10 +108,22 @@ type HomeServer interface {
 	ServeHome(w http.ResponseWriter, r *http.Request, u store.User, m store.Machine, ask func(ctx context.Context, w http.ResponseWriter)) bool
 }
 
+// HubDesignOnly lets a signed-in person with no admitted machine view and comment on hub-stored Sinopia projects
+// directly from the hub without ever forwarding to a machine.
+type HubDesignOnly interface {
+	HasHubDesignAccess(ctx context.Context, u store.User) bool
+	ServeHubOnly(w http.ResponseWriter, r *http.Request, u store.User) bool
+}
+
 // serveHome gives Sinopia's home to the design service when it answers it; ask sends r to the machine.
 func (s *Service) serveHome(w http.ResponseWriter, r *http.Request, u store.User, m store.Machine, ask func(ctx context.Context, w http.ResponseWriter)) bool {
 	hs, ok := s.design.(HomeServer)
 	return ok && hs.ServeHome(w, r, u, m, ask)
+}
+
+func (s *Service) hasHubDesignOnly(ctx context.Context, u store.User) bool {
+	hd, ok := s.design.(HubDesignOnly)
+	return ok && hd.HasHubDesignAccess(ctx, u)
 }
 
 // Service is the runtime proxy.

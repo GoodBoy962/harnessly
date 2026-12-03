@@ -4,7 +4,11 @@
 import { useState, type ReactNode } from 'react';
 import { markOf, type TChangedMarks } from '@/next/features/settings/changed-mark';
 import FoldersGroup from '@/next/features/settings/folders-group';
-import type { IMachineCheck } from '@/next/features/settings/machine-checks';
+import {
+  installActionOfCheck,
+  isKnownCheck,
+  type IMachineCheck,
+} from '@/next/features/settings/machine-checks';
 import type { IMachineRow } from '@/next/features/settings/machines';
 import { Group, SegRow, SetButton, SwitchRow } from '@/next/features/settings/rows';
 import { t } from '@/next/i18n';
@@ -313,7 +317,84 @@ export interface IHostDetailPageProps {
   onMakeMain: () => void;
   onFixAll?: () => void;
   onOpenAgent: (provider: Provider) => void;
+  installingIds?: ReadonlySet<string>;
+  onInstallItem?: (id: string, fallbackCommand?: string) => void;
+  onCopyCommand?: (command: string) => void;
 }
+
+// All icon names here MUST exist in web/app/next/styles/icons.css (missing icon renders as a solid square).
+const iconForCheck = (c: IMachineCheck): string => {
+  const id = c.id.toLowerCase();
+  if (id === 'tmux') return 'terminal';
+  if (id === 'git') return 'git-branch';
+  if (id === 'git_identity') return 'user';
+  if (id === 'cli') return 'square-terminal';
+  if (id === 'local_bin_path') return 'folder';
+  if (id === 'linger') return 'activity';
+  if (id === 'ffmpeg') return 'film';
+  if (id === 'voice_engine') return 'mic';
+  if (id === 'voice_download') return 'audio-lines';
+  if (id === 'disk') return 'hard-drive';
+  if (id === 'apps_boundary') return c.ok ? 'shield-check' : 'shield-x';
+  if (id === 'preview_dns') return 'globe';
+  if (id === 'agent_cli') return 'cpu';
+  if (id.includes('browser') || id.includes('chrome')) return 'agent-browser';
+  return c.ok ? 'circle-check' : 'triangle-alert';
+};
+
+// Internal diagnostic probes & checks duplicated by the Agents section above (or browser-only checks).
+const SKIP_ENV_CHECKS = new Set([
+  'https',
+  'mic',
+  'pane_shell',
+  'pane_program',
+  'pane_keys',
+  'launch_env_reserved',
+]);
+
+const isInternalProbeCheck = (c: IMachineCheck): boolean => {
+  const id = c.id.toLowerCase();
+  if (SKIP_ENV_CHECKS.has(id)) return true;
+  if (
+    id.includes('version') ||
+    id.includes('baseline') ||
+    id.includes('screen') ||
+    id.includes('fresh') ||
+    id.includes('claude') ||
+    id.includes('codex') ||
+    id.includes('antigravity') ||
+    id.startsWith('pane_')
+  ) {
+    return true;
+  }
+  return false;
+};
+
+const shortCheckSub = (c: IMachineCheck): string => {
+  if (!c.ok) return 'Требует настройки';
+  if (c.id.toLowerCase().includes('browser')) {
+    const m = /Chrome\/([\d.]+)/i.exec(c.detail);
+    return m ? `Chrome ${m[1].split('.')[0]}` : 'Установлен';
+  }
+  if (!c.detail || c.detail.length > 36) return 'Установлен';
+  return c.detail;
+};
+
+const checkTitle = (c: IMachineCheck): string => {
+  if (c.id === 'tmux') return 'tmux';
+  if (c.id === 'git') return 'Git';
+  if (c.id === 'cli') return 'CLI';
+  if (c.id === 'ffmpeg') return 'ffmpeg';
+  if (c.id === 'voice_engine') return 'Голос';
+  if (c.id === 'apps_boundary') return 'Изоляция';
+  if (c.id === 'preview_dns') return 'Превью DNS';
+  if (c.id === 'git_identity') return 'Git-подпись';
+  if (c.id === 'local_bin_path') return 'PATH ~/.local/bin';
+  if (c.id === 'linger') return 'Фон systemd';
+  if (c.id === 'disk') return 'Диск';
+  if (c.id === 'agent_cli') return 'Агенты CLI';
+  return isKnownCheck(c.id) ? t(`next.settings.checks.${c.id}`) : c.title;
+};
 
 export const HostDetailPage = ({
   row,
@@ -329,7 +410,11 @@ export const HostDetailPage = ({
   onMakeMain,
   onFixAll,
   onOpenAgent,
+  installingIds,
+  onInstallItem,
+  onCopyCommand,
 }: IHostDetailPageProps) => {
+  const [envFilter, setEnvFilter] = useState<'all' | 'ok' | 'missing'>('all');
   const total = Math.max(1, checks.length + agents.length);
   const issues = checks.filter((c) => !c.ok);
   const missingAgents = agents.filter((a) => a.status !== 'ready');
@@ -347,6 +432,86 @@ export const HostDetailPage = ({
     load && load.diskTotal > 0
       ? Math.min(100, Math.max(0, Math.round((diskUsed / load.diskTotal) * 100)))
       : null;
+
+  const envAgents = (['claude', 'codex', 'antigravity'] as const).map((provider) => {
+    const a = agents.find((x) => x.provider === provider);
+    const st: 'ok' | 'auth' | 'missing' =
+      !a || a.status === 'missing' ? 'missing' : a.status === 'login-required' ? 'auth' : 'ok';
+    const label = provider === 'claude' ? 'Claude Code' : provider === 'codex' ? 'Codex' : 'Antigravity';
+    const ver = a?.version ? ` · ${a.version}` : '';
+    const sub =
+      st === 'ok'
+        ? `${a?.models.length ?? 0} моделей${ver}`
+        : st === 'auth'
+          ? t('next.settings.hosts.needAuth')
+          : 'Не установлен';
+    return { provider, st, label, sub };
+  });
+
+  const envTools: {
+    id: string;
+    icon: string;
+    label: string;
+    sub: string;
+    tip?: string;
+    st: 'ok' | 'missing';
+    installId?: string;
+    installKind?: 'install' | 'fix';
+    fixCommand?: string;
+  }[] = [];
+  if (designEngine) {
+    envTools.push({
+      id: 'chrome',
+      icon: 'globe',
+      label: t('next.settings.design.chrome'),
+      sub: t(designEngine.chrome ? 'next.settings.design.installed' : 'next.settings.design.missing'),
+      st: designEngine.chrome ? 'ok' : 'missing',
+      installId: designEngine.chrome ? undefined : 'install:chrome',
+      installKind: 'install',
+    });
+    envTools.push({
+      id: 'ffmpeg',
+      icon: 'film',
+      label: t('next.settings.design.ffmpeg'),
+      sub: t(designEngine.ffmpeg ? 'next.settings.design.installed' : 'next.settings.design.missing'),
+      st: designEngine.ffmpeg ? 'ok' : 'missing',
+      installId: designEngine.ffmpeg ? undefined : 'install:ffmpeg',
+      installKind: 'install',
+    });
+    envTools.push({
+      id: 'design-engine',
+      icon: 'layers',
+      label: t('next.settings.design.engine'),
+      sub:
+        designEngine.source === 'vendor' && designEngine.release
+          ? designEngine.release
+          : t(`next.settings.design.${designEngine.source}`),
+      st: 'ok',
+    });
+  }
+  const seenTool = new Set(envTools.map((x) => x.id));
+  for (const c of checks) {
+    if (isInternalProbeCheck(c) || seenTool.has(c.id)) continue;
+    seenTool.add(c.id);
+    const act = installActionOfCheck(c);
+    envTools.push({
+      id: c.id,
+      icon: iconForCheck(c),
+      label: checkTitle(c),
+      sub: shortCheckSub(c),
+      tip: c.detail || undefined,
+      st: c.ok ? 'ok' : 'missing',
+      installId: act?.id,
+      installKind: act?.kind,
+      fixCommand: !c.ok && c.fixCommand ? c.fixCommand : undefined,
+    });
+  }
+
+  const filterMatch = (st: 'ok' | 'auth' | 'missing') =>
+    envFilter === 'all' || (envFilter === 'ok' ? st === 'ok' : st !== 'ok');
+  const shownAgents = envAgents.filter((a) => filterMatch(a.st));
+  const shownTools = envTools.filter((tool) => filterMatch(tool.st));
+  const envTotal = envAgents.length + envTools.length;
 
   return (
     <>
@@ -447,84 +612,151 @@ export const HostDetailPage = ({
       {checksView}
       {moveCard}
 
-      {/* Machine environment: agents + tools in one crisp grid (board #139) */}
+      {/* Machine environment: agents + all machine tools in one filterable grid (board #139) */}
       <div className="hx-set__group">
-        <div className="hx-set__group-title">{t('next.settings.hosts.env')}</div>
-        <div className="hx-set__envg">
-          {(['claude', 'codex', 'antigravity'] as const).map((provider) => {
-            const a = agents.find((x) => x.provider === provider);
-            const st =
-              !a || a.status === 'missing' ? 'missing' : a.status === 'login-required' ? 'auth' : 'ok';
-            const label =
-              provider === 'claude' ? 'Claude Code' : provider === 'codex' ? 'Codex' : 'Antigravity';
-            const sub =
-              st === 'ok'
-                ? `${a?.models.length ?? 0} моделей`
-                : st === 'auth'
-                  ? t('next.settings.hosts.needAuth')
-                  : 'Не установлен';
-            return (
+        <div className="hx-env-head">
+          <div className="hx-set__group-title" style={{ margin: 0 }}>
+            {`${t('next.settings.hosts.env')} · ${envTotal}`}
+          </div>
+          <div className="hx-set__seg" role="radiogroup" aria-label={t('next.settings.hosts.env')}>
+            {(
+              [
+                ['all', 'Все'],
+                ['ok', 'Есть'],
+                ['missing', 'Нет'],
+              ] as const
+            ).map(([id, text]) => (
               <button
-                key={provider}
+                key={id}
                 type="button"
-                className="hx-set__envt"
-                data-st={st}
-                onClick={() => onOpenAgent(provider)}
+                className="hx-set__seg-item"
+                role="radio"
+                aria-checked={envFilter === id}
+                onClick={() => setEnvFilter(id)}
               >
-                <span className="hx-set__pm2-lg">
-                  <i className="hx-agent" data-agent={provider} aria-hidden="true" />
-                </span>
-                <span className="hx-set__envt-t">
-                  <b>{label}</b>
-                  <em>{sub}</em>
-                </span>
+                {text}
               </button>
-            );
-          })}
-          {designEngine && (
-            <>
-              <div className="hx-set__envt" data-st={designEngine.chrome ? 'ok' : 'missing'}>
-                <span className="hx-set__pm2-lg">
-                  <Icon name="globe" size="sm" />
-                </span>
-                <span className="hx-set__envt-t">
-                  <b>{t('next.settings.design.chrome')}</b>
-                  <em>
-                    {t(
-                      designEngine.chrome ? 'next.settings.design.installed' : 'next.settings.design.missing',
-                    )}
-                  </em>
-                </span>
-              </div>
-              <div className="hx-set__envt" data-st={designEngine.ffmpeg ? 'ok' : 'missing'}>
-                <span className="hx-set__pm2-lg">
-                  <Icon name="film" size="sm" />
-                </span>
-                <span className="hx-set__envt-t">
-                  <b>{t('next.settings.design.ffmpeg')}</b>
-                  <em>
-                    {t(
-                      designEngine.ffmpeg ? 'next.settings.design.installed' : 'next.settings.design.missing',
-                    )}
-                  </em>
-                </span>
-              </div>
-              <div className="hx-set__envt" data-st="ok">
-                <span className="hx-set__pm2-lg">
-                  <Icon name="layers" size="sm" />
-                </span>
-                <span className="hx-set__envt-t">
-                  <b>{t('next.settings.design.engine')}</b>
-                  <em>
-                    {designEngine.source === 'vendor' && designEngine.release
-                      ? designEngine.release
-                      : t(`next.settings.design.${designEngine.source}`)}
-                  </em>
-                </span>
-              </div>
-            </>
-          )}
+            ))}
+          </div>
         </div>
+        {shownAgents.length > 0 && (
+          <div className="hx-lk__cat">
+            <div className="hx-set__cat-t">Агенты</div>
+            <div className="hx-set__envg">
+              {shownAgents.map((a) => {
+                const installId = `install:${a.provider}`;
+                const busy = Boolean(installingIds?.has(installId));
+                if (a.st === 'missing' && onInstallItem) {
+                  return (
+                    <div
+                      key={a.provider}
+                      role="button"
+                      tabIndex={0}
+                      className="hx-set__envt"
+                      data-st={busy ? 'busy' : a.st}
+                      onClick={() => onOpenAgent(a.provider)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          onOpenAgent(a.provider);
+                        }
+                      }}
+                    >
+                      <span className="hx-set__pm2-lg">
+                        <i className="hx-agent" data-agent={a.provider} aria-hidden="true" />
+                      </span>
+                      <span className="hx-set__envt-t">
+                        <b>{a.label}</b>
+                        <em>{busy ? t('next.settings.installing') : a.sub}</em>
+                      </span>
+                      <button
+                        type="button"
+                        className="hx-set__envt-act"
+                        disabled={busy}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onInstallItem(installId);
+                        }}
+                      >
+                        {busy ? t('next.settings.installing') : t('next.settings.install')}
+                      </button>
+                    </div>
+                  );
+                }
+                return (
+                  <button
+                    key={a.provider}
+                    type="button"
+                    className="hx-set__envt"
+                    data-st={a.st}
+                    onClick={() => onOpenAgent(a.provider)}
+                  >
+                    <span className="hx-set__pm2-lg">
+                      <i className="hx-agent" data-agent={a.provider} aria-hidden="true" />
+                    </span>
+                    <span className="hx-set__envt-t">
+                      <b>{a.label}</b>
+                      <em>{a.sub}</em>
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
+        {shownTools.length > 0 && (
+          <div className="hx-lk__cat">
+            <div className="hx-set__cat-t">Инструменты</div>
+            <div className="hx-set__envg">
+              {shownTools.map((tool) => {
+                const busy = Boolean(tool.installId && installingIds?.has(tool.installId));
+                const canInstall = tool.st === 'missing' && Boolean(tool.installId && onInstallItem);
+                const canCopy =
+                  !canInstall && tool.st === 'missing' && Boolean(tool.fixCommand && onCopyCommand);
+                return (
+                  <div
+                    key={tool.id}
+                    className="hx-set__envt"
+                    data-st={busy ? 'busy' : tool.st}
+                    title={tool.tip ?? tool.sub}
+                  >
+                    <span className="hx-set__pm2-lg">
+                      <Icon name={tool.icon} size="sm" />
+                    </span>
+                    <span className="hx-set__envt-t">
+                      <b>{tool.label}</b>
+                      <em>{busy ? t('next.settings.installing') : tool.sub}</em>
+                    </span>
+                    {canInstall && tool.installId && (
+                      <button
+                        type="button"
+                        className="hx-set__envt-act"
+                        disabled={busy}
+                        onClick={() => onInstallItem?.(tool.installId!, tool.fixCommand)}
+                      >
+                        {busy
+                          ? t('next.settings.installing')
+                          : tool.installKind === 'fix'
+                            ? t('next.settings.checks.fix')
+                            : t('next.settings.install')}
+                      </button>
+                    )}
+                    {canCopy && tool.fixCommand && (
+                      <button
+                        type="button"
+                        className="hx-set__envt-act"
+                        data-tone="ghost"
+                        onClick={() => onCopyCommand?.(tool.fixCommand!)}
+                      >
+                        <Icon name="copy" size="sm" />
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
       </div>
 
       {toolsView}

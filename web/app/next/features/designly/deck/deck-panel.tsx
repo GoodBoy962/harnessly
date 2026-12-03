@@ -7,6 +7,7 @@ import { CommentsTab } from '@/next/features/designly/deck/deck-comments';
 import { NotesTab } from '@/next/features/designly/deck/deck-notes';
 import type { IDeckDictation } from '@/next/features/designly/deck/dictation';
 import { PANEL_DROP, panelDrop, panelFollow } from '@/next/features/designly/deck/panel-sheet';
+import { usePanelDrag } from '@/next/features/designly/deck/panel-drag';
 import {
   DECK_PANEL,
   DECK_TAB,
@@ -126,6 +127,7 @@ export const DeckPanel = ({
   const shown = usePresence(mode === DECK_PANEL.off ? null : mode, phone ? SHEET_EXIT_MS : EXIT_MS);
   const [panel, setPanel] = useState<HTMLElement | null>(null);
   const sheet = useSheetGrab(panel, () => onMode(DECK_PANEL.off));
+  const drag = usePanelDrag({ panel, mode, phone, onMode });
 
   // The chat's field wears the slide (and the block) the person is on while the chat is what the panel shows.
   const chip = shown.value !== null && tab === DECK_TAB.chat && ctx ? deckChatContext(ctx) : null;
@@ -152,11 +154,12 @@ export const DeckPanel = ({
       className="hx-deck-panel"
       data-closing={closing ? '1' : '0'}
       data-tall={sheet.tall ? '1' : '0'}
-      data-drag={sheet.dragging ? '1' : '0'}
+      data-drag={sheet.dragging || drag.dragging ? '1' : '0'}
       aria-label={t('next.deck.panel.label')}
     >
       <div className="hx-deck-pgrab" aria-label={t('next.deck.panel.grab')} {...sheet.grab} />
-      <div className="hx-deck-ph">
+      <div className="hx-deck-ph" {...drag.head}>
+        {!phone && <span className="hx-deck-pgrip" aria-hidden="true" />}
         <div className="hx-deck-seg" role="tablist" aria-label={t('next.deck.panel.label')}>
           {TABS.map(({ id, key }) => (
             <button
@@ -207,6 +210,12 @@ export const DeckPanel = ({
         <NotesTab machine={machine} artifact={artifact} slideIndex={slideIndex} onGo={onGo} dict={dict} />
       )}
       {tab === DECK_TAB.comments && <CommentsTab comments={comments} onGo={onGo} />}
+      {!phone && !floating && (
+        <div className="hx-deck-psplit" aria-hidden="true" {...drag.split}>
+          <span />
+        </div>
+      )}
+      {!phone && floating && <div className="hx-deck-pres" aria-hidden="true" {...drag.corner} />}
     </section>
   );
 };

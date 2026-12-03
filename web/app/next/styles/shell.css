@@ -211,6 +211,16 @@ html:has(.hx-app) body {
 .hx-app[data-side='closed'] {
   grid-template-columns: var(--hx-rail-w) minmax(0, 1fr);
 }
+/* Fullscreen screens with their own navigation (Settings): hide chat sidebar column and rounded frame margins. */
+.hx-app[data-bare],
+.hx-app[data-bare][data-side='closed'] {
+  grid-template-columns: minmax(0, 1fr);
+}
+.hx-app[data-bare] .hx-main {
+  margin: 0;
+  border-radius: 0;
+  box-shadow: none;
+}
 .hx-app[data-side='closed']
   :is(
     .hx-nav__label,

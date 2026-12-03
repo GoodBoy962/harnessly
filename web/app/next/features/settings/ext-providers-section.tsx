@@ -853,12 +853,11 @@ const ExtProvidersSection = ({
   onRefresh,
 }: IExtProvidersSectionProps) => {
   const [open, setOpen] = useState<TOpen | null>(() =>
-    focusId
-      ? { k: 'edit', id: focusId, mode: EDIT_MODE.edit }
-      : focusPreset
-        ? { k: 'add', preset: focusPreset }
-        : null,
+    focusPreset ? { k: 'add', preset: focusPreset } : null,
   );
+  const [modelQuery, setModelQuery] = useState('');
+  const [showAllModels, setShowAllModels] = useState(false);
+  const [refreshingModels, setRefreshingModels] = useState(false);
   // The provider a form has just added: its card comes in marked, once.
   const [fresh, setFresh] = useState<string | null>(null);
   const [more, setMore] = useState(false);
@@ -958,6 +957,119 @@ const ExtProvidersSection = ({
             onRefresh={onRefresh}
           />
         ))}
+        {focusId &&
+          providers.length === 1 &&
+          providers[0] &&
+          open?.k !== 'edit' &&
+          (() => {
+            const p = providers[0];
+            const q = modelQuery.trim().toLowerCase();
+            const filtered = q
+              ? p.models.filter((m) => m.id.toLowerCase().includes(q) || m.label.toLowerCase().includes(q))
+              : p.models;
+            const visibleModels = showAllModels || q ? filtered : filtered.slice(0, 6);
+            const fmtCtx = (w?: number) => {
+              if (!w || w <= 0) return null;
+              return w >= 1_000_000 ? `${Math.round(w / 100_000) / 10}M` : `${Math.round(w / 1000)}K`;
+            };
+            return (
+              <div className="hx-mc-sec">
+                <div className="hx-mc-sec__head">
+                  <div className="hx-set__group-title" style={{ margin: 0 }}>
+                    {`Модели · ${p.models.length}`}
+                  </div>
+                  <div className="hx-mc-sec__acts">
+                    <SetButton
+                      tone="ghost"
+                      icon="refresh-cw"
+                      busy={refreshingModels}
+                      onClick={() => {
+                        setRefreshingModels(true);
+                        void onRefresh(p.id).finally(() => setRefreshingModels(false));
+                      }}
+                    >
+                      Обновить
+                    </SetButton>
+                    <SetButton
+                      tone="ghost"
+                      icon="sliders-horizontal"
+                      onClick={() => setOpen({ k: 'edit', id: p.id, mode: EDIT_MODE.edit })}
+                    >
+                      Настроить
+                    </SetButton>
+                  </div>
+                </div>
+                {p.models.length > 8 && (
+                  <label className="hx-lk__srch">
+                    <Icon name="search" size="sm" />
+                    <input
+                      type="search"
+                      placeholder="Найти модель"
+                      value={modelQuery}
+                      onChange={(e) => setModelQuery(e.target.value)}
+                    />
+                    {modelQuery && (
+                      <button
+                        type="button"
+                        className="hx-lk__srch-x"
+                        aria-label="Очистить"
+                        onClick={() => setModelQuery('')}
+                      >
+                        <Icon name="x" size="sm" />
+                      </button>
+                    )}
+                  </label>
+                )}
+                <div className="hx-mc-list">
+                  {visibleModels.map((m) => {
+                    const ctx = fmtCtx(m.window);
+                    return (
+                      <div key={m.id} className="hx-mc">
+                        <div className="hx-mc__top">
+                          <span className="hx-mc__ic" aria-hidden="true">
+                            <Icon name="cpu" size="sm" />
+                          </span>
+                          <span className="hx-mc__names">
+                            <b>{m.label || m.id}</b>
+                            {m.label && m.label !== m.id && <em>{m.id}</em>}
+                          </span>
+                          {ctx && <span className="hx-mc__tag">{ctx}</span>}
+                        </div>
+                        {m.efforts && m.efforts.length > 0 && (
+                          <div className="hx-mc__caps">
+                            {m.efforts.map((eff) => (
+                              <span
+                                key={eff}
+                                className="hx-mc__cap"
+                                data-default={m.defaultEffort === eff || undefined}
+                              >
+                                {eff}
+                              </span>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                  {filtered.length === 0 && (
+                    <div className="hx-lk__empty">
+                      <span>Ничего не нашли</span>
+                    </div>
+                  )}
+                </div>
+                {!q && filtered.length > 6 && (
+                  <button
+                    type="button"
+                    className="hx-extp__toggle"
+                    onClick={() => setShowAllModels((v) => !v)}
+                  >
+                    {showAllModels ? 'Свернуть список' : `Показать все ${filtered.length}`}
+                    <Icon name={showAllModels ? 'chevron-up' : 'chevron-down'} size="sm" />
+                  </button>
+                )}
+              </div>
+            );
+          })()}
         {shownOffers.map(offer)}
         {restShown.mounted && rest.length > 0 && (
           <Fold state={restShown.state}>

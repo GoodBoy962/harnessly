@@ -238,6 +238,8 @@ export interface ISiteGuest {
   account?: { label: string; onOpen: () => void } | null;
   /** «Во весь экран» on the bar: the page alone over the whole window, without the bar and the device. */
   full?: { label: string; tip: string; onOpen: () => void };
+  /** Top-right actions on the guest viewer bar («Войти», «Открыть в Workspace»). */
+  actions?: ReactNode;
 }
 
 /** The switch between looking at the design and editing it, in the bar (the one place it stands on both sizes). */
@@ -250,6 +252,8 @@ export interface ISiteMode {
   action: { onClick: () => void; ask: boolean } | null;
   /** «Версии» of the project beside the switch; absent where the project has no history to show. */
   versions?: { open: boolean; onToggle: () => void };
+  /** «Назад» while editing: steps the project back through its history; it takes the place of «Версии». */
+  undo?: { back: () => void; busy: boolean };
 }
 
 export interface ISiteViewProps {
@@ -2132,6 +2136,7 @@ const SiteView = ({
                   <PhonePopover modules={qr} state={pop.state} onCopy={onCopyLink} />
                 )}
               </div>
+              {guest?.actions}
               {!compact && !guest && (designPanel || toolPane) && (
                 <button
                   type="button"

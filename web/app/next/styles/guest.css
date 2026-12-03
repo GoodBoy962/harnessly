@@ -34,6 +34,62 @@ body,
   font-size: var(--hx-text-md);
 }
 
+/* Top-right view-first share actions («Войти», «Открыть в Workspace»). */
+.hx-guest-acts {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+  margin-left: 4px;
+}
+
+.hx-guest-act {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: var(--hx-r-sm);
+  border: 1px solid var(--hx-line);
+  background: var(--hx-bg-surface);
+  color: var(--hx-fg-1);
+  font-size: var(--hx-text-xs);
+  font-weight: 500;
+  line-height: 1;
+  text-decoration: none;
+  white-space: nowrap;
+  transition:
+    background 140ms var(--hx-ease-out),
+    border-color 140ms var(--hx-ease-out),
+    color 140ms var(--hx-ease-out);
+}
+
+.hx-guest-act:hover {
+  background: var(--hx-bg-hover);
+  border-color: var(--hx-line-strong, var(--hx-line));
+}
+
+.hx-guest-act--ws {
+  border-color: transparent;
+  background: var(--hx-accent, var(--hx-fg-1));
+  color: var(--hx-on-accent, var(--hx-bg-window));
+}
+
+.hx-guest-act--ws:hover {
+  filter: brightness(1.06);
+  background: var(--hx-accent, var(--hx-fg-1));
+  border-color: transparent;
+}
+
+@media (max-width: 720px) {
+  .hx-guest-act span {
+    display: none;
+  }
+  .hx-guest-act {
+    padding: 0 8px;
+  }
+}
+
 /* Under the page: «Смотреть во весь экран» on a phone and the list of the comments, where the owner's island is. */
 .hx-guest__dock {
   position: fixed;

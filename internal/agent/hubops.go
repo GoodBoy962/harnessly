@@ -343,6 +343,11 @@ func (h *hub) handle(l *link, req map[string]json.RawMessage) (any, func(), erro
 			return nil, nil, h.allow(op, false, "changes of the organization's environment")
 		}
 		return h.opEnvProposed(req)
+	case hubproto.OpPushAPNsResult:
+		if h.observe {
+			return nil, nil, h.allow(op, false, "notifications of the person's app")
+		}
+		return h.opPushAPNsResult(req)
 	case hubproto.OpTbotJoined:
 		return h.opTbotJoined(req)
 	case hubproto.OpEnvOwned:

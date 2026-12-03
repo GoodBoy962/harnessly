@@ -16,7 +16,7 @@ import {
 import { showFeedNote, useFeedNoteChips } from '@/next/features/chat/selbar';
 import type { INoteChipGroup } from '@/next/ui/notes/note-chips';
 import { useContextWindow } from '@/next/bindings/use-context-window';
-import { useAgentLimits } from '@/next/bindings/use-limits';
+import { useAgentLimits, useMachineLimits } from '@/next/bindings/use-limits';
 import { useProviderAccounts } from '@/next/bindings/use-provider-accounts';
 import { limitsOwnerOf } from '@/next/features/limits/model';
 import { useLimitAlerts } from '@/next/features/limits/alerts';
@@ -360,6 +360,7 @@ const ChatDock = ({ conv, machine, extra = null, handoff = null }: IChatDockProp
     machine,
     limitsOwnerOf(record ? { provider: record.provider, profile: record.model?.profile } : null),
   );
+  const allLimits = useMachineLimits(machine);
   // A limit running out is told at the top as it reaches each step.
   useLimitAlerts(limits);
   const compacting = chatState?.k === 'working' && chatState.compacting;
@@ -697,6 +698,7 @@ const ChatDock = ({ conv, machine, extra = null, handoff = null }: IChatDockProp
                 locked: true,
                 handoff,
                 accounts,
+                allLimits,
                 onChange: (choice) => void onModel(choice),
               }
             : null

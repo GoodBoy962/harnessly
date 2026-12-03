@@ -50,6 +50,8 @@ import type { LimitResetSettings } from '@/next/stores/me';
 import AgentSection from '@/next/features/settings/agent-section';
 import { AgentAccount, AgentFileNote } from '@/next/features/settings/agent-account';
 import { AntigravityAccount } from '@/next/features/settings/antigravity-account';
+import ProviderCard, { PROVIDER_CARD_STATE } from '@/next/features/limits/provider-card';
+import { useMachineInstall } from '@/next/bindings/use-machine-install';
 import { OWN_ACCOUNT, spendKey } from '@/next/features/limits/card-model';
 import { EnvGroup, RulesGroup } from '@/next/features/settings/rules-groups';
 import {
@@ -60,7 +62,7 @@ import {
   withoutRule,
   type RuleKind,
 } from '@/next/features/settings/rules';
-import { Note } from '@/next/features/settings/rows';
+import { FormError, Group, Note, SetButton } from '@/next/features/settings/rows';
 import SkillsSection, {
   type ExtFilter,
   type ExtList,
@@ -121,6 +123,7 @@ interface IAgentPageProps {
   handle: IAgentSettingsHandle;
   models: readonly AgentModel[];
   pending: Pending;
+  agent?: MachineAgent;
   antigravity?: MachineAgent;
   onBack?: () => void;
 }
@@ -129,6 +132,16 @@ export const AgentPage = (props: IAgentPageProps) => {
   const { state } = props.handle;
   const isAntigravity = props.provider === 'antigravity';
   const limits = useMachineLimits(isAntigravity ? props.machine : null);
+  const installer = useMachineInstall(props.machine);
+  const installId = `install:${props.provider}`;
+  const installing = installer.installing.has(installId);
+  const installError = installer.errors[installId] ?? null;
+  const onInstall = () =>
+    void installer.install(installId, {
+      onDone: () => props.handle.retry(),
+    });
+  const missingNonAntigravity = !isAntigravity && props.agent?.status === 'missing';
+  const displayName = props.provider === 'claude' ? 'Claude Code' : 'Codex';
   return (
     <>
       {props.onBack && (
@@ -137,8 +150,36 @@ export const AgentPage = (props: IAgentPageProps) => {
           <span>{t('next.settings.section.models')}</span>
         </button>
       )}
-      {isAntigravity && <AntigravityAccount agent={props.antigravity} limits={limits?.antigravity} />}
+      {isAntigravity && (
+        <AntigravityAccount
+          agent={props.antigravity}
+          limits={limits?.antigravity}
+          installing={installing}
+          installError={installError}
+          onInstall={onInstall}
+        />
+      )}
+      {missingNonAntigravity && (
+        <>
+          <Group title={t('next.settings.agentPage.account')} card="hx-pcards hx-apage__account">
+            <ProviderCard
+              logo={<i className="hx-agent" data-agent={props.provider} aria-hidden="true" />}
+              name={displayName}
+              sub={t('next.settings.agent.missing')}
+              state={PROVIDER_CARD_STATE.off}
+              side={
+                <SetButton tone="primary" icon="download" busy={installing} onClick={onInstall}>
+                  {installing ? t('next.settings.installing') : t('next.settings.install')}
+                </SetButton>
+              }
+              accounts={[]}
+            />
+          </Group>
+          {installError && <FormError>{installError}</FormError>}
+        </>
+      )}
       {(!isAntigravity || props.antigravity?.status === 'ready') &&
+        !missingNonAntigravity &&
         (state.k === 'failed' ? (
           <Failed text={state.text} onRetry={props.handle.retry} />
         ) : (
@@ -192,6 +233,7 @@ const AgentLoaded = ({
     <div className="hx-apage__row">
       <GptSwitch
         quiet
+        icon="arrow-left-right"
         preset={gpt.preset}
         ready={settings.account.signedIn && settings.account.method === 'subscription'}
         onSwitch={gpt.onSwitch}
@@ -410,6 +452,7 @@ export const ModelsPage = ({
 }: IModelsPageProps) => {
   const speech = speechOf(useSpeechKeys(machine));
   const bundle = useSettingsBundle(machine);
+  const installer = useMachineInstall(machine);
 
   useEffect(() => {
     if (item === 'add') {
@@ -483,19 +526,25 @@ export const ModelsPage = ({
   }
 
   const byProv = (p: Provider) => agents.find((a) => a.provider === p);
-  const connected: IConnectedModelRow[] = (['claude', 'codex'] as const).map((p) => {
-    const sum = agentSummary(byProv(p), p);
-    return { id: p, agent: p, ...sum, onOpen: () => onOpenAgent(p) };
-  });
+  const connectedRowOf = (p: Provider, found: MachineAgent | undefined): IConnectedModelRow => {
+    const sum = agentSummary(found, p);
+    const missing = !found || found.status === 'missing';
+    const installId = `install:${p}`;
+    return {
+      id: p,
+      agent: p,
+      ...sum,
+      installing: installer.installing.has(installId),
+      onInstall: missing ? () => void installer.install(installId) : undefined,
+      onOpen: () => onOpenAgent(p),
+    };
+  };
+  const connected: IConnectedModelRow[] = (['claude', 'codex'] as const).map((p) =>
+    connectedRowOf(p, byProv(p)),
+  );
   const ag = byProv('antigravity');
   if (ag) {
-    const sum = agentSummary(ag, 'antigravity');
-    connected.push({
-      id: 'antigravity',
-      agent: 'antigravity',
-      ...sum,
-      onOpen: () => onOpenAgent('antigravity'),
-    });
+    connected.push(connectedRowOf('antigravity', ag));
   }
   for (const ext of extProviders) {
     connected.push({
@@ -511,6 +560,8 @@ export const ModelsPage = ({
   }
 
   const hasPreset = (id: string) => extProviders.some((p) => p.preset === id);
+  const hasMark = (mark: string) =>
+    extProviders.some((p) => agentMarkOfExtProvider(p.preset, `${p.name} ${p.baseUrl}`) === mark);
   const tiles: IModelCatalogTile[] = [
     {
       id: 'anthropic',
@@ -522,7 +573,7 @@ export const ModelsPage = ({
     },
     {
       id: 'openai',
-      label: 'OpenAI Codex',
+      label: 'Codex',
       category: 'providers',
       agent: 'codex',
       connected: byProv('codex')?.status === 'ready',
@@ -540,39 +591,15 @@ export const ModelsPage = ({
       label: ag ? 'Antigravity' : 'Google Gemini',
       category: 'providers',
       agent: ag ? 'antigravity' : 'gemini',
-      connected: ag?.status === 'ready' || hasPreset('gemini'),
+      connected: ag?.status === 'ready' || hasMark('gemini'),
       onOpen: () => (ag ? onOpenAgent('antigravity') : onOpenItem('add-gemini')),
-    },
-    {
-      id: 'deepseek',
-      label: 'DeepSeek',
-      category: 'providers',
-      agent: 'deepseek',
-      connected: hasPreset('deepseek'),
-      onOpen: () => onOpenItem('add-deepseek'),
-    },
-    {
-      id: 'openrouter',
-      label: 'OpenRouter',
-      category: 'providers',
-      agent: 'openrouter',
-      connected: hasPreset('openrouter'),
-      onOpen: () => onOpenItem('add-openrouter'),
-    },
-    {
-      id: 'grok',
-      label: 'xAI Grok',
-      category: 'providers',
-      agent: 'grok',
-      connected: hasPreset('xai'),
-      onOpen: () => onOpenItem('add-xai'),
     },
     {
       id: 'kimi',
       label: 'Kimi',
       category: 'providers',
       agent: 'kimi',
-      connected: hasPreset('kimi') || hasPreset('kimi-code'),
+      connected: hasPreset('kimi') || hasPreset('kimi-code') || hasMark('kimi'),
       onOpen: () => onOpenItem('add-kimi-code'),
     },
     {
@@ -580,24 +607,48 @@ export const ModelsPage = ({
       label: 'Z.AI GLM',
       category: 'providers',
       agent: 'glm',
-      connected: hasPreset('glm') || hasPreset('glm-cn'),
+      connected: hasPreset('glm') || hasPreset('glm-cn') || hasMark('glm'),
       onOpen: () => onOpenItem('add-glm'),
+    },
+    {
+      id: 'grok',
+      label: 'Grok',
+      category: 'providers',
+      agent: 'grok',
+      connected: hasPreset('xai') || hasMark('grok'),
+      onOpen: () => onOpenItem('add-xai'),
+    },
+    {
+      id: 'deepseek',
+      label: 'DeepSeek',
+      category: 'providers',
+      agent: 'deepseek',
+      connected: hasPreset('deepseek') || hasMark('deepseek'),
+      onOpen: () => onOpenItem('add-deepseek'),
+    },
+    {
+      id: 'qwen',
+      label: 'Qwen Cloud',
+      category: 'providers',
+      agent: 'qwen',
+      connected: hasPreset('qwen') || hasPreset('qwen-cloud') || hasMark('qwen'),
+      onOpen: () => onOpenItem('add-qwen'),
+    },
+    {
+      id: 'openrouter',
+      label: 'OpenRouter',
+      category: 'providers',
+      agent: 'openrouter',
+      connected: hasPreset('openrouter') || hasMark('openrouter'),
+      onOpen: () => onOpenItem('add-openrouter'),
     },
     {
       id: 'mistral',
       label: 'Mistral',
       category: 'providers',
       agent: 'mistral',
-      connected: hasPreset('mistral'),
+      connected: hasPreset('mistral') || hasMark('mistral'),
       onOpen: () => onOpenItem('add-mistral'),
-    },
-    {
-      id: 'qwen',
-      label: 'Qwen',
-      category: 'providers',
-      agent: 'qwen',
-      connected: hasPreset('qwen') || hasPreset('qwen-cloud'),
-      onOpen: () => onOpenItem('add-qwen'),
     },
     {
       id: 'speech',
@@ -611,17 +662,18 @@ export const ModelsPage = ({
     },
     {
       id: 'local',
-      label: 'Ollama / LM Studio',
+      label: t('next.settings.models.ownLocal'),
       category: 'own',
       agent: 'ollama',
-      connected: hasPreset('local'),
+      connected: hasPreset('local') || hasMark('ollama'),
       onOpen: () => onOpenItem('add-local'),
     },
     {
       id: 'custom',
-      label: t('next.extProviders.custom'),
+      label: t('next.settings.models.ownCustom'),
       category: 'own',
       icon: 'server',
+      connected: hasPreset('custom'),
       onOpen: () => onOpenItem('add-custom'),
     },
   ];

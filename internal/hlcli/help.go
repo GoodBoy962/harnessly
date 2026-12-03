@@ -86,6 +86,17 @@ YOUR ROUTINES: RECURRING AGENT TASKS (docs/hub/routines.md)
   harnessly routine set|pause|resume|run|runs|forget|delete ID
                                     change, pause, run now, its history, clear its memory, delete
 
+YOUR MAC WITH THE APP CLOSED (docs/hub/devices.md; on when the person paired the desktop app)
+  harnessly desktop [list]          the person's desktop apps paired with the hub: online or not, what each allows
+  harnessly desktop screenshot      a screenshot of the Mac's screen, saved to a file; prints its path (Read it)
+  harnessly desktop open URL        open a site in the Mac's browser
+  harnessly desktop app NAME        open an app on the Mac (Safari, Notes, …)
+  harnessly desktop files FOLDER | read FILE [--out F]   a folder the person shared, a file in it
+  harnessly desktop clipboard [--set TEXT]               read or write the Mac's clipboard
+  harnessly desktop call TOOL --params JSON              any tool; --device NAME|ID picks one of several Macs
+                                    each right is the person's, set on the Mac; a refusal (grant_missing) means they did
+                                    not allow it there: say so, do not work around it
+
 INSTALLING A RELEASE
   harnessly upgrade plan|apply|rollback
                                     a signed release as one set: what changes and which extensions break (plan), replace,
@@ -268,7 +279,7 @@ DESIGN PROJECTS
                                     components, props and tokens; the fix with each finding), else draws its boards in Chrome
   harnessly design code <project> --to <repo> [--dry-run]   turn the page modules into the application's code by its
                                     sinopia.export.json: views, fixtures, stories, tests, routes; containers are never touched
-  harnessly design new "<title>" [--page "<page>"] [--kit ID[@VERSION][/THEME]]   a new Sinopia Design project with
+  harnessly design new "<title>" [--page "<page>"] [--kit ID[@VERSION][/THEME]]   a new Sinopia Studio project with
                                     its first board, from any chat (a mockup, a prototype, a screen by a screenshot);
                                     --kit pins a UI kit installed on the machine; opens the board in the pane
   harnessly design page list <project>        the pages of a design project: id, title, board file
@@ -521,6 +532,7 @@ and the setting changes only after they say yes: the command waits (--wait secon
 	"connectors":  connectorsHelp,
 	"connector":   connectorsHelp,
 	"devices":     pushHelp,
+	"desktop":     desktopHelp,
 	"push":        pushHelp,
 	"issues":      connectionsHelp,
 	"issue":       connectionsHelp,
