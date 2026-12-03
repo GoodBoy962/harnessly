@@ -1,74 +1,59 @@
-// The «Окружение» screen of the board «Хаб»: what a machine gets installed and set up, layer by layer (organization,
-// tenant, team). It follows the board «Окружение — первая версия»: the banner of what this is, «Настраиваете ▾»,
-// the layers with their items by kind, and a window to add, change, copy, check in a sandbox and read the logs.
-// One implementation for every width and every role: a member sees the same layers, only to read.
+// The «Окружение» screen — 1-in-1 with hab-harnessly-v2:
+// searchable scope picker + breadcrumb + summary, 4 focused category tabs, Own vs Inherited clean rows.
 import { useEffect, useMemo, useRef, useState } from 'react';
 
-import type { EnvEntryRow, EnvLayer } from '../../../hub-api/env';
+import type { CatalogKind, EnvEntryRow } from '../../../hub-api/env';
 import { useOrg } from '../../org/context';
-import { useClosing } from '../../org/ui/closing';
 import { Head } from '../shell';
-import { Btn, closingAttr, Icon } from '../ui';
+import { Btn, Icon } from '../ui';
 import '../styles/env.css';
 import { reposOf, useActions } from './env/actions';
-import { useUrl } from './teams/url';
 import { AddHome, AddKind, AddLink } from './env/add';
 import { ApplyMenu } from './env/apply';
-import { Empty, isNotEnabled, LoadFailed, Search, Skeleton } from './env/bits';
+import { Empty, isNotEnabled, LoadFailed, Skeleton } from './env/bits';
 import { type SheetCtx, type SheetMode } from './env/ctx';
 import { CopyBody } from './env/copy';
 import { ItemBody } from './env/item';
-import { type LayerActions, LayerCard, type LayerVM } from './env/layers';
 import { LogsBody } from './env/logs';
-import { MachineStrip } from './env/machine';
-import { ADD_KINDS, ADMIN_KINDS, GROUP_ORDER, isAddKind, KIND } from './env/model';
 import { ScopePicker } from './env/picker';
 import { AgentProposals } from './env/proposals';
 import { TestBody } from './env/sandbox';
-import { ApplyPanel, CatalogCards, ItemsTable, TabNav, type TabId } from './env/tabs';
-import { blocksOf, chainOf, firstTarget, keyOf, metaOf, same, type Target } from './env/scope';
+import { chainOf, firstTarget, metaOf, same, type Target } from './env/scope';
 import { Sheet } from './env/sheet';
 import { OwnAdd } from './env/own';
 import { useCatalog, useEnvData } from './env/state';
 import { Toast, useToast } from './env/toast';
 
-const INTRO_KEY = 'hl-env-intro-hidden';
-const FRESH_MS = 2600;
+type CatId = 'mcp' | 'skill' | 'repo' | 'secret';
 
-const readIntro = (): boolean => {
-  try {
-    return localStorage.getItem(INTRO_KEY) !== '1';
-  } catch {
-    return true;
-  }
-};
-const writeIntro = (on: boolean) => {
-  try {
-    localStorage.setItem(INTRO_KEY, on ? '0' : '1');
-  } catch {
-    // not remembered
-  }
-};
+interface CatSpec {
+  id: CatId;
+  label: string;
+  icon: string;
+  addLabel: string;
+  addKind?: CatalogKind;
+}
 
-const introText = (role: 'admin' | 'lead' | 'member'): { title: string; text: string } => {
-  if (role === 'member')
-    return {
-      title: 'Что будет на вашей машине',
-      text: 'Ваша машина ставит всё из списка сама: от организации, тенанта и вашей команды. С этим работают агенты в ваших чатах. Поменять список могут редакторы команды и админ.',
-    };
-  if (role === 'admin')
-    return {
-      title: 'Что будет на машинах людей',
-      text: 'Человек подключает машину к хабу, и она ставит всё из своей организации, тенанта и команды. Агенты в его чатах сразу работают с нужными репозиториями и доступами. Правка уровня обновит все машины под ним.',
-    };
-  return {
-    title: 'Что будет на машине каждого в команде',
-    text: 'Человек подключает машину к хабу, и она ставит всё из списка. Агенты в его чатах сразу работают с нужными репозиториями и доступами. Поменяете здесь — обновится у всех в команде.',
-  };
-};
+const CATS: readonly CatSpec[] = [
+  { id: 'mcp', label: 'Инструменты (MCP)', icon: 'plug', addLabel: 'Подключить MCP', addKind: 'mcp' },
+  { id: 'skill', label: 'Скиллы и правила', icon: 'book-open', addLabel: 'Добавить скилл', addKind: 'skill' },
+  { id: 'repo', label: 'Репозитории', icon: 'git-branch', addLabel: 'Подключить репо', addKind: 'repo' },
+  { id: 'secret', label: 'Секреты', icon: 'key-round', addLabel: 'Добавить секрет', addKind: 'access' },
+];
 
-const TAB_IDS: TabId[] = ['items', 'catalog', 'apply'];
-const LEAD = 'Что стоит на машинах агентов: одно место вместо настроек каждой машины';
+const matchCat = (kind: CatalogKind, cat: CatId): boolean => {
+  if (cat === 'mcp') return kind === 'mcp' || kind === 'app';
+  if (cat === 'skill')
+    return (
+      kind === 'skill' ||
+      kind === 'doc' ||
+      kind === 'plugin' ||
+      kind === 'claude-settings' ||
+      kind === 'script'
+    );
+  if (cat === 'repo') return kind === 'repo';
+  return kind === 'access' || kind === 'provider';
+};
 
 const SHEET_LABEL: Record<SheetMode['mode'], string> = {
   add: 'Добавить в окружение',
@@ -79,6 +64,13 @@ const SHEET_LABEL: Record<SheetMode['mode'], string> = {
   logs: 'Логи',
 };
 
+const rowStatus = (it: EnvEntryRow): { cls: string; label: string; icTone: '' | 'bad' | 'warn' } => {
+  if (!it.enabled || it.off) return { cls: '', label: 'Выкл', icTone: '' };
+  if (it.delivery && it.delivery.error > 0) return { cls: 'bad', label: 'Ошибки', icTone: 'bad' };
+  if (it.delivery && it.delivery.pending > 0) return { cls: 'warn', label: 'Обновить', icTone: 'warn' };
+  return { cls: 'ok', label: 'Активен', icTone: '' };
+};
+
 const Screen = () => {
   const { shell, scope } = useOrg();
   const space = scope.kind === 'tenant' ? scope.tenant.slug : undefined;
@@ -86,19 +78,16 @@ const Screen = () => {
   const member = role === 'member';
   const data = useEnvData();
   const { layers } = data;
-  const [pick, setPick] = useState<Target | null>(null);
-  const [q, setQ] = useState('');
-  const [openMap, setOpenMap] = useState<Record<string, boolean>>({});
+  const [pick, setPick] = useState<Target | null>(() => {
+    const teamId = new URLSearchParams(window.location.search).get('team');
+    return teamId ? { layer: 'team', scopeId: teamId } : null;
+  });
+  const [catId, setCatId] = useState<CatId>('skill');
   const [sheet, setSheet] = useState<SheetMode | null>(null);
   const [sheetOpen, setSheetOpen] = useState(false);
   // «Добавить подписку или ключ» on «Модели и подписки» lands here with `?add=provider`: open that form once.
   const [wantAdd, setWantAdd] = useState(() => new URLSearchParams(window.location.search).get('add'));
-  const [intro, setIntro] = useState(readIntro);
-  const introAnim = useClosing(intro, 300);
-  const [fresh, setFresh] = useState<ReadonlySet<string>>(new Set());
   const toast = useToast();
-  const url = useUrl([]);
-  const tab = TAB_IDS.find((t) => t === url.get('tab')) ?? 'items';
   const timers = useRef<number[]>([]);
   useEffect(() => {
     const list = timers.current;
@@ -117,9 +106,9 @@ const Screen = () => {
   if (data.error != null && layers === null) {
     return (
       <>
-        <Head title="Окружение" lead={LEAD} />
+        <Head title="Окружение" />
         {isNotEnabled(data.error) ? (
-          <Empty>Окружение в организации ещё не включено</Empty>
+          <Empty>Окружение ещё не включено</Empty>
         ) : (
           <LoadFailed error={data.error} onRetry={data.reload} />
         )}
@@ -129,25 +118,21 @@ const Screen = () => {
   if (!layers || !target) {
     return (
       <>
-        <Head title="Окружение" lead={LEAD} />
+        <Head title="Окружение" />
         <Skeleton />
       </>
     );
   }
 
   const chain = chainOf(layers, target);
-  const meta = metaOf(chain[chain.length - 1] ?? { layer: target.layer, title: '' });
+  const targetLayer = chain.find((l) => same(l, target)) ?? chain[chain.length - 1]!;
+  const parentLayers = chain.filter((l) => !same(l, target)).reverse();
+  const meta = metaOf(targetLayer);
   const view = { layers, teams: data.view?.teams ?? [] };
-  const canEdit = !member && chain.some((l) => same(l, target) && !l.locked);
+  const canEdit = !member && !targetLayer.locked;
   const repos = reposOf(chain);
   const secretNames = [...new Set((catalog.items ?? []).flatMap((c) => c.source.secrets ?? []))].sort();
 
-  const flash = (ids: string[]) => {
-    setFresh((f) => new Set([...f, ...ids]));
-    timers.current.push(
-      window.setTimeout(() => setFresh((f) => new Set([...f].filter((x) => !ids.includes(x)))), FRESH_MS),
-    );
-  };
   const openSheet = (m: SheetMode) => {
     setSheet(m);
     setSheetOpen(true);
@@ -169,11 +154,7 @@ const Screen = () => {
     view,
     layers,
     target,
-    setTarget: (t) => {
-      setPick(t);
-      setOpenMap({});
-      setQ('');
-    },
+    setTarget: (t) => setPick(t),
     chain,
     meta,
     catalog: catalog.items,
@@ -184,171 +165,173 @@ const Screen = () => {
     go: (m) => setSheet(m),
     close: closeSheet,
     canCopy: !member && meta.kind === 'team' && layers.some((l) => l.layer === 'team' && !same(l, target)),
-    flash,
+    flash: () => undefined,
   };
 
-  const needle = q.trim();
-  const vms = chain.map((layer, index): { vm: LayerVM; blocks: ReturnType<typeof blocksOf> } => {
-    const m = metaOf(layer);
-    const edit = canEdit && same(layer, target);
-    const blocks = blocksOf(layer.items, q);
-    let sub = edit
-      ? `Ставится каждому в ${m.loc} · меняете вы`
-      : `Общее для ${m.kind === 'org' ? 'всей организации' : m.gen} · ${role === 'admin' ? 'уровень выше' : 'меняет админ'}`;
-    if (member && same(layer, target)) sub = `Ставится каждому в ${m.loc} · меняют редакторы команды`;
-    const open = needle !== '' ? blocks.length > 0 : (openMap[keyOf(layer)] ?? same(layer, target));
-    return { vm: { layer, meta: m, index, open, edit, sub }, blocks };
-  });
-  const shownLayers = needle === '' ? vms : vms.filter((x) => x.blocks.length > 0);
-  const actionsOf = (vm: LayerVM): LayerActions => ({
-    onToggle: () => setOpenMap({ ...openMap, [keyOf(vm.layer)]: !vm.open }),
-    onAdd: () => openSheet({ mode: 'add', step: 'home' }),
-    onOpen: member
-      ? null
-      : (row: EnvEntryRow) =>
-          openSheet({ mode: vm.edit && !row.locked ? 'edit' : 'view', entryId: row.entryId }),
-    onPin: (row) => void actions.pin(row),
-    onReorder: (ids) => actions.reorder({ layer: vm.layer.layer, scopeId: vm.layer.scopeId }, ids),
-    groups: {
-      onAdd: (name) => actions.addGroup({ layer: vm.layer.layer, scopeId: vm.layer.scopeId }, name),
-      onPatch: actions.patchGroup,
-      onRemove: actions.removeGroup,
-      onMove: actions.moveToGroup,
-      onMine: member ? (g, on) => actions.mineGroup(g.id, g.name, on, space) : null,
-    },
-    presets: {
-      onAdd: (name, groupIds) =>
-        actions.addPreset({ layer: vm.layer.layer, scopeId: vm.layer.scopeId }, name, groupIds),
-      onPatch: actions.patchPreset,
-      onRemove: actions.removePreset,
-      onMine: member ? (p) => actions.minePreset(p, space) : null,
-    },
-    own: member
-      ? { info: data.own, onRemove: (row) => void actions.ownRemove(row.itemId, row.name, space) }
-      : null,
+  const curCat = CATS.find((c) => c.id === catId) ?? CATS[0]!;
+  const allChainItems = chain.flatMap((l) => l.items);
+  const countCat = (c: CatId) => allChainItems.filter((it) => matchCat(it.kind, c)).length;
+
+  const ownItems = targetLayer.items.filter((it) => matchCat(it.kind, curCat.id));
+  const inheritedEntries = parentLayers.flatMap((l) => {
+    const lm = metaOf(l);
+    return l.items
+      .filter((it) => matchCat(it.kind, curCat.id))
+      .map((it) => ({ item: it, layerName: lm.short }));
   });
 
-  const text = introText(role);
-  const layerOf = (l: EnvLayer) => ({ layer: l.layer, scopeId: l.scopeId });
-  const allRows = chain.flatMap((l) => l.items);
+  const openAddForCat = () => {
+    openSheet({ mode: 'add', step: 'home' });
+  };
+
+  const renderRow = (it: EnvEntryRow, inherited: boolean, layerName?: string) => {
+    const st = rowStatus(it);
+    const disabled = !it.enabled || it.off;
+    const openItem = () => {
+      if (member) return;
+      openSheet({
+        mode: !inherited && canEdit && !it.locked ? 'edit' : 'view',
+        entryId: it.entryId,
+      });
+    };
+    return (
+      <div key={it.entryId} className={`v2-erow${inherited ? ' is-inherited' : ''}`} onClick={openItem}>
+        <span className={`v2-erow__ic${st.icTone ? ` v2-erow__ic--${st.icTone}` : ''}`}>
+          <Icon i={curCat.icon} size="sm" />
+        </span>
+        <div className="v2-erow__main">
+          <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
+            <span
+              className="nm"
+              style={disabled ? { opacity: 0.5, textDecoration: 'line-through' } : undefined}
+            >
+              {it.name}
+            </span>
+            <span className="mut2 sm" style={{ fontFamily: 'var(--hx-font-mono)' }}>
+              {it.kind}
+            </span>
+            {inherited && layerName && <span className="pill">от «{layerName}»</span>}
+            {it.pinned && <span className="pill acc">Закреплён</span>}
+          </div>
+          {it.hint && (
+            <div className="mut sm" style={{ marginTop: 2 }}>
+              {it.hint}
+            </div>
+          )}
+        </div>
+        <div className="v2-erow__meta" onClick={(e) => e.stopPropagation()}>
+          <span className={`pill ${st.cls}`}>{st.label}</span>
+          {!member && (
+            <button type="button" className="v2-rbtn" onClick={openItem}>
+              {inherited ? 'Открыть' : 'Настроить'}
+            </button>
+          )}
+        </div>
+      </div>
+    );
+  };
+
   const acts = (
     <>
       {canEdit && (
-        <Btn variant="primary" icon="plus" onClick={() => openSheet({ mode: 'add', step: 'home' })}>
-          Добавить
+        <Btn size="sm" variant="primary" icon="plus" onClick={openAddForCat}>
+          {curCat.addLabel}
         </Btn>
       )}
       {canEdit && <ApplyMenu onApply={(when) => actions.applyMachines(target, when)} />}
     </>
   );
-  const kinds = ADD_KINDS.filter((k) => !ADMIN_KINDS.includes(k) || orgAdmin);
+
   return (
     <>
-      <Head title="Окружение" lead={LEAD} acts={acts} />
-      <TabNav tab={tab} onTab={(t) => url.put({ tab: t === 'items' ? null : t })} />
-      {tab === 'items' && (
-        <>
-          {orgAdmin && <AgentProposals onChanged={data.refresh} say={toast.say} fail={toast.fail} />}
-          <div className="hintbar">
-            <Icon i="layers" />
-            <span>
-              Слои складываются сверху вниз: <b>организация → команда → вложенная команда → человек</b>. На
-              машину попадает всё из её слоёв. Ниже слой может добавить своё, но не убрать то, что закреплено
-              выше.
-            </span>
-          </div>
-          <ItemsTable
-            chain={chain}
-            canRemove={(l, r) => !member && !l.locked && !r.locked && same(l, target)}
-            onRemove={(l, r) => void actions.remove(layerOf(l), r)}
+      <Head title="Окружение" acts={acts} />
+
+      {orgAdmin && <AgentProposals onChanged={data.refresh} say={toast.say} fail={toast.fail} />}
+
+      {/* Scalable Searchable Scope Picker + Breadcrumb path + Summary (1-in-1 with hab-harnessly-v2) */}
+      <div className="t-card viz-card dash-tile hd-card v2-env-scope">
+        <div className="row" style={{ gap: 12, flexWrap: 'wrap' }}>
+          <ScopePicker
+            view={view}
+            role={role}
+            target={target}
+            onPick={ctx.setTarget}
+            variant="page"
+            label={member ? 'Команда' : 'Уровень'}
+            disabled={member || (role !== 'admin' && view.layers.filter((l) => !l.locked).length <= 1)}
           />
-          <h2 className="hd-sech">Слои и пресеты</h2>
-          {introAnim.mounted && (
-            <div className="ev-intro-w" data-closing={closingAttr(introAnim.closing)} data-block="Что это">
-              <div>
-                <div className="ev-intro">
-                  <span className="ev-intro__ic">
-                    <Icon i="layers" />
-                  </span>
-                  <div className="ev-intro__t">
-                    <b>{text.title}</b>
-                    <p>{text.text}</p>
-                    <div className="ev-kinds">
-                      {GROUP_ORDER.filter((k) => k !== 'doc').map((k) => (
-                        <span className="ev-kind" key={k}>
-                          <Icon i={KIND[k].icon} size="sm" />
-                          {KIND[k].one}
-                        </span>
-                      ))}
-                    </div>
-                  </div>
-                  <Btn
-                    variant="ghost"
-                    size="sm"
-                    shape="icon"
-                    aria-label="Скрыть"
-                    onClick={() => {
-                      writeIntro(false);
-                      setIntro(false);
-                    }}
-                  >
-                    <Icon i="x" />
-                  </Btn>
-                </div>
-              </div>
+          <div className="v2-crumb">
+            {chain.map((l, i) => {
+              const title = metaOf(l).short;
+              const last = i === chain.length - 1;
+              return (
+                <span key={`${l.layer}:${l.scopeId}`} style={{ display: 'inline-flex', gap: 6 }}>
+                  {last ? <b>{title}</b> : <span>{title}</span>}
+                  {!last && <span>/</span>}
+                </span>
+              );
+            })}
+          </div>
+        </div>
+        <div className="v2-env-summary">
+          <b>{countCat('mcp')} MCP</b> · <b>{countCat('skill')} скиллов</b> · <b>{countCat('repo')} репо</b> ·{' '}
+          <b>{countCat('secret')} секретов</b>
+        </div>
+      </div>
+
+      {/* 4 Focused Category Tabs */}
+      <nav className="hx-set__nav hb-tabs hd-tabs" aria-label="Категории окружения">
+        {CATS.map((c) => (
+          <button
+            key={c.id}
+            type="button"
+            className="hx-set__nav-item"
+            aria-current={curCat.id === c.id}
+            onClick={() => setCatId(c.id)}
+          >
+            <span>{c.label}</span>
+            <span className="hd-n">{countCat(c.id)}</span>
+          </button>
+        ))}
+      </nav>
+
+      {/* Own Layer Card */}
+      <div className="t-card viz-card dash-tile hd-card flat" style={{ marginBottom: 14 }}>
+        <div className="ch">
+          <h3>{target.layer === 'org' ? curCat.label : `Настроено для «${meta.short}»`}</h3>
+          {canEdit && (
+            <Btn size="sm" variant="outline" icon="plus" onClick={openAddForCat}>
+              {curCat.addLabel}
+            </Btn>
+          )}
+        </div>
+        <div className="v2-list">
+          {ownItems.length > 0 ? (
+            ownItems.map((it) => renderRow(it, false))
+          ) : (
+            <div style={{ padding: '18px 20px', color: 'var(--hx-fg-3)' }} className="sm">
+              {inheritedEntries.length > 0
+                ? 'Своих нет — действуют унаследованные ниже'
+                : 'Пока ничего не добавлено'}
             </div>
           )}
-          <div className="ev-bar" data-block="Что настраиваете и поиск">
-            <ScopePicker
-              view={view}
-              role={role}
-              target={target}
-              onPick={ctx.setTarget}
-              variant="page"
-              label={member ? 'Ваша команда' : 'Настраиваете'}
-              disabled={member || (role !== 'admin' && view.layers.filter((l) => !l.locked).length <= 1)}
-            />
-            <Search
-              value={q}
-              onChange={setQ}
-              placeholder="Найти репозиторий, скилл, MCP"
-              label="Найти в окружении"
-            />
+        </div>
+      </div>
+
+      {/* Inherited from Parent Layers Card */}
+      {inheritedEntries.length > 0 && (
+        <div className="t-card viz-card dash-tile hd-card flat">
+          <div className="ch">
+            <h3>Унаследовано сверху</h3>
           </div>
-          <div className="ev-layers" data-block="Уровни">
-            {shownLayers.map(({ vm, blocks }) => (
-              <LayerCard key={keyOf(vm.layer)} vm={vm} rows={blocks} q={q} a={actionsOf(vm)} fresh={fresh} />
-            ))}
+          <div className="v2-list">
+            {inheritedEntries.map(({ item, layerName }) => renderRow(item, true, layerName))}
           </div>
-          {member && data.own.can && <OwnAdd onAdd={(req) => actions.ownAdd(req, space)} />}
-          {shownLayers.length === 0 && (
-            <div className="ev-empty">Ничего не нашлось. Попробуйте другое слово или добавьте ссылкой</div>
-          )}
-        </>
+        </div>
       )}
-      {tab === 'catalog' && (
-        <CatalogCards
-          items={catalog.items}
-          kinds={[...kinds]}
-          canAdd={canEdit}
-          onAdd={(k) =>
-            openSheet(isAddKind(k) ? { mode: 'add', step: 'kind', kind: k } : { mode: 'add', step: 'home' })
-          }
-        />
-      )}
-      {tab === 'apply' && (
-        <>
-          {member && (
-            <MachineStrip machines={data.machines} refresh={data.refresh} say={toast.say} fail={toast.fail} />
-          )}
-          <ApplyPanel
-            delivery={data.view?.delivery ?? null}
-            rows={allRows}
-            onLogs={() => openSheet({ mode: 'logs' })}
-            onTest={canEdit ? () => openSheet({ mode: 'test' }) : null}
-          />
-        </>
-      )}
+
+      {member && data.own.can && <OwnAdd onAdd={(req) => actions.ownAdd(req, space)} />}
+
       {sheet && (
         <Sheet open={sheetOpen} label={SHEET_LABEL[sheet.mode]} onClose={closeSheet}>
           {sheet.mode === 'add' && sheet.step === 'home' && <AddHome ctx={ctx} />}

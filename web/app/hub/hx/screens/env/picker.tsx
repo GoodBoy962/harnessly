@@ -31,8 +31,8 @@ export const ScopePicker = ({
   if (!layer) return null;
   const m = metaOf(layer);
   const list = pickList(view, role, q);
-  const search = pickHasSearch(view, role);
-  const ph = role === 'admin' ? 'Найти тенант или команду' : 'Найти команду';
+  const search = pickHasSearch(view, role) || view.layers.length > 3;
+  const ph = 'Найти команду или отдел';
   const toggle = () => {
     if (pop.open) pop.close();
     else {
@@ -96,18 +96,21 @@ export const ScopePicker = ({
                 </div>
               );
             const on = t.target ? same(t.target, target) : false;
+            const depth = t.depth ?? 0;
             return (
               <button
                 type="button"
                 className="hb-pop__item"
                 role="option"
                 aria-selected={on ? 'true' : 'false'}
+                style={depth > 0 ? { paddingLeft: 12 + depth * 14 } : undefined}
                 key={t.target ? `${t.target.layer}:${t.target.scopeId}` : i}
                 onClick={() => {
                   if (t.target) onPick(t.target);
                   pop.close();
                 }}
               >
+                {depth > 0 && <span className="mut2">└</span>}
                 <span className="hb-dot" data-l={t.kind}>
                   {t.initial}
                 </span>

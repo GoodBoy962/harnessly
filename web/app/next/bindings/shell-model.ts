@@ -4,7 +4,7 @@
 import { useCallback, useMemo, useState } from 'react';
 import { shortModelName } from '@/next/features/composer/agents';
 import { useBeta } from '@/next/stores/beta';
-import { appBasePath } from '@/platform/config';
+import { hubChatAddress } from '@/next/core/hub-address';
 import {
   createFavGroup,
   createProject,
@@ -60,7 +60,7 @@ import { connectionStore, useConnection } from '@/next/stores/connection';
 import {
   conversationsByActivity,
   conversationsStore,
-  useConversationList,
+  convsCachedStore,
   useConvsAnswered,
 } from '@/next/stores/conversations';
 import { useKeptItems } from '@/next/core/kept';
@@ -69,7 +69,7 @@ import {
   homeMachineStore,
   useActiveMachine,
   useHomeMachine,
-  useMachineLoads,
+  useMachineAlertLoads,
   useMachines,
   type MachineView,
 } from '@/next/stores/machines';
@@ -360,8 +360,7 @@ export const terminalStopText = (c: Pick<Conversation, 'state' | 'terminalStop'>
 };
 
 /** The chat's address in the new interface, for «Скопировать ссылку». */
-export const chatUrl = (id: string) =>
-  `${window.location.origin}${appBasePath()}${routePath({ kind: ROUTE.chat, id })}`;
+export const chatUrl = (id: string) => hubChatAddress(routePath({ kind: ROUTE.chat, id }), id);
 
 /** A chat's status and what it waits for: the one reading of a conversation that the sidebar's row, the tab over the
  *  window and the header all draw, so no two of them say different things about the same chat. */
@@ -554,7 +553,7 @@ export function useShellModel(): IShellModel {
     () => (listed ?? []).filter((v) => v.machine.health?.level === 'critical').map((v) => v.machine.id),
     [listed],
   );
-  const criticalLoads = useMachineLoads(critical);
+  const criticalLoads = useMachineAlertLoads(critical);
   const machines = useMemo(
     () =>
       listed && critical.length > 0
@@ -581,15 +580,16 @@ export function useShellModel(): IShellModel {
   const sharedWaits = unified && profile.k === 'loading';
   const sharedOn = shared !== null;
   const projectIndex = useMemo(() => (shared ? profileProjectOf(shared) : null), [shared]);
-  const own = useConversationList(here);
-  // The one list draws as soon as any machine's list is there (its own, the browser's copy, the cluster's): a home
-  // machine that is off or starting held the whole sidebar until the cluster called it offline.
-  const anyList = useConversationList(null);
+  const hereAnswered = useConvsAnswered(here);
+  const anyAnswered = useConvsAnswered(null);
+  const hereCached = useAll(convsCachedStore, (s) => (here === null ? s.size > 0 : s.has(here)));
+  const anyCached = useAll(convsCachedStore, (s) => s.size > 0);
   const every = useEveryChat();
-  const convs = useMemo(
-    () => (unified && here ? anyList && oneListOf(every, here, central) : own),
-    [own, anyList, unified, here, every, central],
-  );
+  const convs = useMemo(() => {
+    if (unified && here) return anyAnswered || anyCached ? oneListOf(every, here, central) : null;
+    if (!(hereAnswered || hereCached)) return null;
+    return here === null ? [...every] : every.filter((c) => c.machineId === here);
+  }, [unified, here, anyAnswered, anyCached, hereAnswered, hereCached, every, central]);
   const chatMachines = useMemo(() => [...new Set((convs ?? []).map((c) => c.machineId))].sort(), [convs]);
   const moveOn = useMoveEnabledOn(chatMachines);
   const connection = useConnection(here);
@@ -656,7 +656,6 @@ export function useShellModel(): IShellModel {
     return [...waitingRows, ...machineRows];
   }, [convs, here, linkDown, down, machines, central.names, moveOn, projectIndex, queued]);
   const machineFavorites = useFavorites(here);
-  const hereAnswered = useConvsAnswered(here);
   const layoutKnown = favoritesLayoutKnown({
     unified,
     profile: profile.k,
