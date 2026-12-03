@@ -431,6 +431,22 @@ func (s *Service) fleetCall(w http.ResponseWriter, r *http.Request, u store.User
 		s.v2List(w, r, u, onHub)
 		return
 	}
+	if r.URL.Path == "/api/v2/provider-accounts" && id == "" {
+		if r.Method != http.MethodGet {
+			httpx.WriteError(w, r, httpx.ErrNotFound)
+			return
+		}
+		s.serveProviderAccounts(w, r, u, onHub)
+		return
+	}
+	if r.URL.Path == "/api/v2/settings/bundle" {
+		if r.Method != http.MethodGet {
+			httpx.WriteError(w, r, httpx.ErrNotFound)
+			return
+		}
+		s.serveSettingsBundle(w, r, u, onHub)
+		return
+	}
 	if id == "" && clusterPath(r.URL.Path) {
 		// The cluster's own paths (the person, search, the vault) have no machine in the address: the runtime of the
 		// person's first machine that is on answers them, the one a standalone runtime would.

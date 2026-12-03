@@ -804,7 +804,8 @@ func (v *v2Live) hook(session string, ev agents.Event) {
 		return
 	}
 	v.follow(id, session, ev.AgentSession, "")
-	_ = v.rt.Hook(id, convo.Hook{Kind: string(ev.Kind), Notification: ev.NotificationType, PromptHash: ev.PromptHash})
+	_ = v.rt.Hook(id, convo.Hook{Kind: string(ev.Kind), Notification: ev.NotificationType, PromptHash: ev.PromptHash,
+		Failure: convo.StopFailureCode(ev.StopError, ev.StopDetail), Detail: ev.StopDetail})
 }
 
 // permissionRequest holds a Claude PermissionRequest for the conversation of a tmux session, and answers with the hook's

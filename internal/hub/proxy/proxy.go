@@ -167,6 +167,9 @@ type Service struct {
 	inflight  map[string]int
 	nextTrack uint64
 
+	// bundleRefresh throttles background refreshes of machine_cards.settings_bundle.
+	bundleRefresh map[string]time.Time
+
 	// legacy: when the machines of a person without settings of their own were last asked for the old ones.
 	legacy map[string]time.Time
 }
@@ -187,7 +190,7 @@ func New(d Deps) *Service {
 	s := &Service{
 		cfg: d.Config, db: d.DB, auth: d.Auth, spaces: d.Spaces, reg: d.Reg, tickets: d.Tickets, log: d.Log, now: d.Now, design: d.Design, gate: d.Features, web: d.Workspace, history: d.History, voiceTakes: d.VoiceTakes, fleetBus: d.Fleet, switches: d.Switches, slotKey: d.SlotKey, rollout: d.Rollout,
 		clientLim: ratelimit.New(), transports: map[string]*http.Transport{}, grants: map[string]grantEntry{}, calls: map[string]*grantCall{},
-		authz: map[string]time.Time{}, access: map[string]accessYes{}, trust: map[string]time.Time{}, pages: map[string]workspaceConfig{}, asks: map[string]cardAsk{}, legacy: map[string]time.Time{}, tracked: map[string]map[uint64]context.CancelFunc{},
+		authz: map[string]time.Time{}, access: map[string]accessYes{}, trust: map[string]time.Time{}, pages: map[string]workspaceConfig{}, asks: map[string]cardAsk{}, bundleRefresh: map[string]time.Time{}, legacy: map[string]time.Time{}, tracked: map[string]map[uint64]context.CancelFunc{},
 	}
 	if s.now == nil {
 		s.now = time.Now
@@ -913,6 +916,7 @@ func (s *Service) forward(w http.ResponseWriter, r *http.Request, u store.User, 
 		},
 	}
 	rp.ServeHTTP(w, r.WithContext(ctx))
+	s.noteSettingsMutation(r, u, m)
 }
 
 // frameHeaders keeps a machine's pages out of frames of other origins, whatever the machine says: a page of another

@@ -15,7 +15,7 @@ import {
   type IThread,
 } from '@/next/features/designly/panel/api';
 import { toast } from '@/next/features/designly/sdk/toast';
-import { t } from '@/next/i18n';
+import { plural, t } from '@/next/i18n';
 
 const POLL_MS = 8000;
 
@@ -43,6 +43,17 @@ export interface ISiteComments {
   setPlacing: (on: boolean) => void;
 }
 
+/** A toast for the comments a read brought that this page did not write: the newest one, and how many more. */
+const tellNew = (fresh: ISiteComment[]) => {
+  const last = fresh.at(-1);
+  if (!last) return;
+  const who = last.byAgent ? 'harnessly' : last.by.name || last.by.email || t('next.ds.comments.someone');
+  const more = fresh.length - 1;
+  toast(t(last.parent ? 'next.ds.comments.newReply' : 'next.ds.comments.newFrom', { name: who }), {
+    description: (more > 0 ? plural(more, 'next.ds.comments.andMore') + ' · ' : '') + last.text.slice(0, 140),
+  });
+};
+
 export const SiteCommentsContext = createContext<ISiteComments | null>(null);
 export const useSiteCommentsContext = () => use(SiteCommentsContext);
 
@@ -58,10 +69,24 @@ export const useSiteComments = (
   const [open, setOpen] = useState<string | null>(null);
   const [placing, setPlacing] = useState(false);
   const [tick, setTick] = useState(0);
+  // The comments already seen on this page: one that a read brings and nobody here wrote (a teammate's, the agent's) is
+  // told in a toast, wherever the person is on the design — before, it only appeared in the list and as a pin on its
+  // own board, and someone editing another board never learned of it. null until the first read.
+  const known = useRef<Set<string> | null>(null);
   useEffect(() => {
     const now = new AbortController();
+    known.current = null;
     const read = () =>
-      fetchSiteComments(machine, project, now.signal, card).then(setComments, () => undefined);
+      fetchSiteComments(machine, project, now.signal, card).then(
+        (list) => {
+          if (now.signal.aborted) return;
+          const seen = known.current;
+          if (seen !== null) tellNew(list.filter((c) => !seen.has(c.id)));
+          known.current = new Set(list.map((c) => c.id));
+          setComments(list);
+        },
+        () => undefined,
+      );
     void read();
     const timer = setInterval(() => {
       if (!document.hidden) void read();
@@ -81,6 +106,7 @@ export const useSiteComments = (
   }, [comments]);
 
   const put = useCallback((c: ISiteComment) => {
+    known.current?.add(c.id);
     setComments((list) => {
       const at = list.findIndex((x) => x.id === c.id);
       if (at < 0) return [...list, c];

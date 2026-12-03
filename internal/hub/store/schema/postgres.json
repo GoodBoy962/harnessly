@@ -6045,6 +6045,14 @@
         {
           "name": "settings_at",
           "type": "bigint"
+        },
+        {
+          "name": "settings_bundle",
+          "type": "text"
+        },
+        {
+          "name": "settings_bundle_at",
+          "type": "bigint"
         }
       ],
       "primaryKey": [

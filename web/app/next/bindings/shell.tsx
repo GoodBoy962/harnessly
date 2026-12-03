@@ -57,6 +57,7 @@ import { bootNext, shutdownNext, useBoot } from '@/next/boot';
 import { interrupt, resumeConversation, setGoal } from '@/next/commands';
 import { useReadWhileVisible } from '@/next/bindings/read-while-visible';
 import { connectionStore } from '@/next/stores/connection';
+import { prefetchSettingsBundle } from '@/next/stores/settings-bundle';
 import { useAll } from '@/next/core/store';
 import { hub } from '@/next/core/realtime/hub';
 import useFolderSuggestion from '@/next/features/folder-suggest/use-folder-suggestion';
@@ -126,6 +127,7 @@ import {
 import { keptBudget } from '@/next/features/shell/kept-budget';
 import { usePhone } from '@/next/ui/use-media';
 import Sidebar from '@/next/features/sidebar/sidebar';
+import { useBuiltInApps } from '@/next/bindings/use-builtin-apps';
 import { useSidebarApps } from '@/next/bindings/use-sidebar-apps';
 import {
   AppAboutPage,
@@ -190,6 +192,7 @@ import VoiceLayer from '@/next/features/voice-live/voice-layer';
 import { gptChatsChanged, useGptChats, useGptSignedIn } from '@/next/features/chatgpt/store';
 import { gptIdOf } from '@/next/features/chatgpt/voice-bridge';
 import { deleteChat as deleteGptChat, renameChat as renameGptChat } from '@/next/features/chatgpt/api';
+import AppsIntro from '@/next/features/builtin-apps/apps-intro';
 import LearnWelcome from '@/next/features/learn/learn-welcome';
 import TourOverlay from '@/next/features/tour/tour-overlay';
 import WhatsNew from '@/next/features/whats-new/whats-new';
@@ -1267,6 +1270,9 @@ const Shell = ({ owner }: IShellProps) => {
   // A list that does not come says so, with a retry, instead of a skeleton for ever; the chats already listed stay
   // whatever the link does.
   const connection = useConnection(model.active);
+  useEffect(() => {
+    if (model.active) void prefetchSettingsBundle(model.active);
+  }, [model.active]);
   const chatsWait = useDeadline(model.chats === null && boot.k === 'ready' && !noV2);
   const retryChats = () => {
     if (boot.k === 'failed') return shutdownNext().then(() => bootNext());
@@ -1416,6 +1422,8 @@ const Shell = ({ owner }: IShellProps) => {
     [navigate],
   );
   const sidebarApps = useSidebarApps(noV2 ? null : model.active, model.conversations, route, openAppScreen);
+  const builtInApps = useBuiltInApps(noV2 ? null : model.active);
+  const builtInOn = useMemo(() => builtInApps.apps.filter((app) => app.on), [builtInApps.apps]);
   const designMachine = useMemo(
     () =>
       model.active && model.startMachines.length > 1
@@ -1516,7 +1524,7 @@ const Shell = ({ owner }: IShellProps) => {
       onToggleRail={toggleRail}
       onCloseDrawer={() => setDrawerOpen(false)}
       onPickMachine={pickMachine}
-      onManageMachines={() => openScreen({ kind: ROUTE.settings, section: 'machines' })}
+      onManageMachines={() => openScreen({ kind: ROUTE.settings, section: 'hosts' })}
       people={<PeopleBlock machine={noV2 ? null : model.active} />}
       apps={sidebarApps}
       nav={me.k === 'ready' ? me.me.settings.nav : undefined}
@@ -1754,7 +1762,16 @@ const Shell = ({ owner }: IShellProps) => {
       <UpdateBanner available={update.available} onReload={update.reload} onDismiss={update.dismiss} />
       <ReleaseNotice release={update.available ? null : release.release} onDismiss={release.dismiss} />
       <WhatsNew ready={boot.k === 'ready'} updating={update.available} />
-      <LearnWelcome fresh={boot.k === 'ready' && model.chats !== null && model.chats.length === 0} />
+      <LearnWelcome
+        fresh={boot.k === 'ready' && model.chats !== null && model.chats.length === 0}
+        apps={builtInApps.apps}
+        onSwitchApp={builtInApps.onSwitch}
+      />
+      <AppsIntro
+        ready={boot.k === 'ready' && model.chats !== null && model.chats.length > 0}
+        apps={builtInOn}
+        onOpen={(app) => openAppScreen({ kind: ROUTE.app, id: app.id })}
+      />
       <TourOverlay />
       <VoiceLayer />
       <Suspense fallback={null}>
@@ -1814,7 +1831,7 @@ const Shell = ({ owner }: IShellProps) => {
     // card is where a machine is picked and its state seen, so it lists them all with their health.
     others: model.startMachines.filter((m) => m.id !== model.machine?.id),
     onPick: pickMachine,
-    onManage: () => openScreen({ kind: ROUTE.settings, section: 'machines' }),
+    onManage: () => openScreen({ kind: ROUTE.settings, section: 'hosts' }),
     reveal: machineReveal,
   };
 
@@ -1904,7 +1921,7 @@ const Shell = ({ owner }: IShellProps) => {
           setup={
             <MachineSetup
               machine={startOn}
-              onOpenSafe={() => openScreen({ kind: ROUTE.settings, section: 'safe' })}
+              onOpenSafe={() => openScreen({ kind: ROUTE.settings, section: 'env' })}
             />
           }
           composer={(hello) => (
@@ -2026,7 +2043,7 @@ const Shell = ({ owner }: IShellProps) => {
           key={`${route.machine ?? model.active}/${route.id}`}
           machine={(route.machine ?? model.active) as MachineId}
           id={route.id}
-          onOpenSettings={() => navigate({ kind: ROUTE.settings, section: 'accounts' })}
+          onOpenSettings={() => navigate({ kind: ROUTE.settings, section: 'models' })}
           onOpenDrawer={() => setDrawerOpen(true)}
         />
       )}

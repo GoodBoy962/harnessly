@@ -124,6 +124,10 @@ export type TExtProvidersState =
 
 interface IExtProvidersSectionProps {
   state: TExtProvidersState;
+  /** Optional single connected provider ID to focus on (hides unrelated providers & catalog offers). */
+  focusId?: string;
+  /** Optional preset ID to pre-open for connecting (when arriving from a catalog tile in Models). */
+  focusPreset?: string;
   /** The machine's limits: a provider whose vendor tells the balance of a key shows it in its row. */
   limits?: MachineLimits | null;
   /** What each account spent (the machine's report), by spendKey; absent or null while unknown. */
@@ -836,6 +840,8 @@ const OfferCard = ({ preset, open, launch, onOpen, onAdd }: IOfferCardProps) => 
 
 const ExtProvidersSection = ({
   state,
+  focusId,
+  focusPreset,
   limits,
   spend,
   usage,
@@ -846,18 +852,32 @@ const ExtProvidersSection = ({
   onCheck,
   onRefresh,
 }: IExtProvidersSectionProps) => {
-  const [open, setOpen] = useState<TOpen | null>(null);
+  const [open, setOpen] = useState<TOpen | null>(() =>
+    focusId
+      ? { k: 'edit', id: focusId, mode: EDIT_MODE.edit }
+      : focusPreset
+        ? { k: 'add', preset: focusPreset }
+        : null,
+  );
   // The provider a form has just added: its card comes in marked, once.
   const [fresh, setFresh] = useState<string | null>(null);
   const [more, setMore] = useState(false);
-  const providers = state.k === 'ready' ? state.providers : [];
+  const allProviders = state.k === 'ready' ? state.providers : [];
+  const providers = focusId ? allProviders.filter((p) => p.id === focusId) : allProviders;
   const presets = state.k === 'ready' ? state.presets : [];
   // A provider connected is reached by its card («⋯» → one more account); an address of the person's own is always
-  // offered.
-  const taken = new Set(providers.map((p) => p.preset));
-  const offers = presets.filter((p) => p.id !== CUSTOM_PRESET && !taken.has(p.id));
+  // offered. When focused on one provider (clicked from sidebar/connected list), hide the rest of the catalog.
+  const taken = new Set(allProviders.map((p) => p.preset));
+  const offers = focusId
+    ? []
+    : focusPreset
+      ? presets.filter((p) => p.id === focusPreset || p.id.startsWith(`${focusPreset}-`))
+      : presets.filter((p) => p.id !== CUSTOM_PRESET && !taken.has(p.id));
   const shownOffers = offers.slice(0, SHOWN_OFFERS);
-  const rest = [...offers.slice(SHOWN_OFFERS), ...presets.filter((p) => p.id === CUSTOM_PRESET)];
+  const rest =
+    focusId || focusPreset
+      ? []
+      : [...offers.slice(SHOWN_OFFERS), ...presets.filter((p) => p.id === CUSTOM_PRESET)];
   // What is under «Ещё провайдеры» is open when the person opened it or one of its cards is open.
   const restOpen =
     more || shownOffers.length === 0 || rest.some((p) => open?.k === 'add' && open.preset === p.id);
@@ -910,7 +930,7 @@ const ExtProvidersSection = ({
 
   return (
     <div className="hx-set__group">
-      <div className="hx-set__group-title">{t('next.extProviders.title')}</div>
+      {!focusId && <div className="hx-set__group-title">{t('next.extProviders.title')}</div>}
       <div className="hx-extp__list">
         {providers.map((provider) => (
           <ConnectedCard

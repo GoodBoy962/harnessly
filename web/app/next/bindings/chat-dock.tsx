@@ -17,6 +17,7 @@ import { showFeedNote, useFeedNoteChips } from '@/next/features/chat/selbar';
 import type { INoteChipGroup } from '@/next/ui/notes/note-chips';
 import { useContextWindow } from '@/next/bindings/use-context-window';
 import { useAgentLimits } from '@/next/bindings/use-limits';
+import { useProviderAccounts } from '@/next/bindings/use-provider-accounts';
 import { limitsOwnerOf } from '@/next/features/limits/model';
 import { useLimitAlerts } from '@/next/features/limits/alerts';
 import { useCallback, useMemo, useRef, useState, type ReactNode } from 'react';
@@ -213,6 +214,11 @@ const ChatDock = ({ conv, machine, extra = null, handoff = null }: IChatDockProp
   const enterSends = useEnterSends();
   const record = useConversationOn(conv, dockView);
   const machineView = useMachine(machine);
+  const accounts = useProviderAccounts({
+    provider: record?.provider ?? null,
+    profile: record?.model?.profile ?? null,
+    machine,
+  });
   const bridged = agyBridgedOf(machineView);
   const connection = useConnection(machine);
   const queue = useQueue(conv);
@@ -299,7 +305,7 @@ const ChatDock = ({ conv, machine, extra = null, handoff = null }: IChatDockProp
           : {
               kind: 'key',
               vendor: goneVendor,
-              onOpen: () => goTo({ kind: ROUTE.settings, section: 'accounts' }),
+              onOpen: () => goTo({ kind: ROUTE.settings, section: 'models' }),
               onContinue: handoff ? () => requestContinue(conv) : null,
             },
     [longOff, machineName, goneVendor, handoff, conv],
@@ -690,6 +696,7 @@ const ChatDock = ({ conv, machine, extra = null, handoff = null }: IChatDockProp
                 mediaMachine: machine,
                 locked: true,
                 handoff,
+                accounts,
                 onChange: (choice) => void onModel(choice),
               }
             : null
