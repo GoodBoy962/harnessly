@@ -70,7 +70,7 @@ import { readOpened, useNotificationCenter } from '@/next/bindings/notification-
 import { BrowserProfileAskHost } from '@/next/bindings/browser-profile-asks';
 import { BrowserLoginAskHost } from '@/next/bindings/browser-login-asks';
 import { SecretAskHost } from '@/next/bindings/safe-asks';
-import { useNotices } from '@/next/bindings/notices';
+import { useNotices, useTabNoticeCount } from '@/next/bindings/notices';
 import { useTurnSummaries } from '@/next/bindings/turn-summary';
 import SmartNoticeHost, { noticeQuiet } from '@/next/bindings/smart-notice';
 import { setHistoryPerson } from '@/next/stores/notice-history';
@@ -1132,7 +1132,9 @@ const Shell = ({ owner }: IShellProps) => {
   });
   const notificationItems = center.items;
   const [machineReveal, setMachineReveal] = useState(0);
-  const unread = notificationItems?.some((item) => item.unread) ?? false;
+  const unreadCount = notificationItems?.filter((item) => item.unread).length ?? 0;
+  const unread = unreadCount > 0;
+  useTabNoticeCount(unreadCount);
   // The apps of the search: read once the dialog is open, so a page that never searches does not ask.
   const searchAppsRead = useInstalledApps(model.active ?? 'local', 0, searchOpen && model.active !== null);
   const searchApps = searchAppsRead.list;

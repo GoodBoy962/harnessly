@@ -153,6 +153,20 @@ export const pingArrived = (doc: INotice): void => {
   });
 };
 
+export const useTabNoticeCount = (count: number): void => {
+  useEffect(() => {
+    document.title = titleWithCount(document.title, count);
+    setIconDot(count > 0);
+  }, [count]);
+  useEffect(
+    () => () => {
+      document.title = titleWithCount(document.title, 0);
+      setIconDot(false);
+    },
+    [],
+  );
+};
+
 export interface INoticesOptions {
   /** Whose notices: one list per person on this browser. */
   person: string;
@@ -260,20 +274,6 @@ export const useNotices = ({ person, currentId, onOpenChat }: INoticesOptions) =
       document.removeEventListener('visibilitychange', clear);
     };
   }, [currentId, notices]);
-
-  // The sample of Settings → Notifications is no news of a chat.
-  const count = notices.filter((n) => n.chatId !== SAMPLE_CHAT).length;
-  useEffect(() => {
-    document.title = titleWithCount(document.title, count);
-    setIconDot(count > 0);
-  }, [count]);
-  useEffect(
-    () => () => {
-      document.title = titleWithCount(document.title, 0);
-      setIconDot(false);
-    },
-    [],
-  );
 
   // A click on a push of the runtime (the service worker tells the page) opens its chat here.
   useEffect(() => {
