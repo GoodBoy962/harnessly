@@ -962,6 +962,7 @@ const Sidebar = ({
     onContinue,
     onMoveVm,
     onDeleteProject,
+    onRenameProject,
   } = actions;
   const hasCopyLink = onCopyLink !== undefined;
   const hasNewTab = onOpenInNewTab !== undefined;
@@ -1536,6 +1537,9 @@ const Sidebar = ({
                     onLook={() => openLookEditor({ k: 'folder', id: project.id })}
                     onSettings={
                       actions.onProjectSettings ? () => actions.onProjectSettings?.(project.id) : undefined
+                    }
+                    onRename={
+                      !project.elsewhere && onRenameProject ? () => onRenameProject(project) : undefined
                     }
                     onDelete={
                       onDeleteProject &&
