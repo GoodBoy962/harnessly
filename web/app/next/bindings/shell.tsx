@@ -77,6 +77,7 @@ import { BrowserLoginAskHost } from '@/next/bindings/browser-login-asks';
 import { SecretAskHost } from '@/next/bindings/safe-asks';
 import { useNotices, useTabNoticeCount } from '@/next/bindings/notices';
 import { useDesktopShell } from '@/next/bindings/desktop-shell';
+import { useDesktopGateDraft } from '@/next/bindings/desktop-gate-draft';
 import { useTurnSummaries } from '@/next/bindings/turn-summary';
 import SmartNoticeHost, { noticeQuiet } from '@/next/bindings/smart-notice';
 import { setHistoryPerson } from '@/next/stores/notice-history';
@@ -837,7 +838,7 @@ const Shell = ({ owner }: IShellProps) => {
   // The colour of what pops up, the person's setting: until it comes, the default.
   const now = useClock();
   useCentralList();
-  const update = useAppUpdate();
+  const update = useAppUpdate(routePath(route));
   const release = useRelease(model.active);
   const currentId = route.kind === ROUTE.chat ? route.id : null;
   // a new chat that waits in the hub for its machine has an address of its own.
@@ -1104,6 +1105,8 @@ const Shell = ({ owner }: IShellProps) => {
       navigate(HOME);
     },
   });
+
+  useDesktopGateDraft(currentId && isConvId(currentId) ? currentId : null);
 
   // The chat in sight, the open one or the one beside an app's page: its replies are no news.
   const notices = useNotices({
