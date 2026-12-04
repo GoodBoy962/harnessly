@@ -12,6 +12,13 @@ unsafe extern "C" {
 }
 
 pub fn start(app: &AppHandle) -> bool {
+    #[cfg(feature = "smoke")]
+    if std::env::var_os("HARNESSLY_CEF_ONBOARDING_SMOKE").is_some()
+        || std::env::var_os("HARNESSLY_CEF_LOCAL_SMOKE").is_some()
+        || std::env::var_os("HARNESSLY_CEF_STARTUP_PROOF").is_some()
+    {
+        return false;
+    }
     let _ = APP.set(app.clone());
     // Desktop setup runs on the main thread.
     unsafe { hl_cef_start_updates() }
@@ -42,7 +49,9 @@ extern "C" fn hl_cef_prepare_update() {
         && let Ok(desktop) = state.lock()
     {
         for window in desktop.windows.values() {
-            window.pane.owner.human();
+            if let Some(pane) = window.browser_pane() {
+                pane.owner.human();
+            }
         }
     }
 }
