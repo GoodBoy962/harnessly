@@ -1842,11 +1842,8 @@ button.hx-project__add {
   background: var(--hx-shell-active);
   color: var(--hx-fg-1);
 }
-/* The pinned «Ассистент» row: above the menu; the dot says a voice call is on. */
-.hx-nav--assistant {
-  padding-bottom: 0;
-}
-.hx-nav--assistant .hx-nav__dot {
+/* The «Ассистент» row under «Sinopia Studio»: its dot says a voice call is on. */
+.hx-nav__ic > .hx-nav__dot {
   opacity: 1;
   transform: none;
 }

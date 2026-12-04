@@ -15,6 +15,7 @@ type Device struct {
 	Arch         string
 	PublicKey    string
 	ShellVersion string
+	MCPTools     string
 	// Grants is the JSON of the rights the person allowed on the device, as its shell last said.
 	Grants string
 	// RevokedGrants is the JSON list of the rights taken away in the hub and not yet confirmed by the shell.
@@ -24,16 +25,18 @@ type Device struct {
 	RevokedAt     *time.Time
 }
 
-const deviceCols = `id, user_id, name, os, arch, public_key, shell_version, grants, revoked_grants, created_at, last_seen_at, revoked_at`
+const deviceCols = `id, user_id, name, os, arch, public_key, shell_version, grants, revoked_grants, created_at, last_seen_at, revoked_at, mcp_tools`
 
 func scanDevice(row interface{ Scan(...any) error }) (Device, error) {
 	var d Device
 	var created, seen int64
 	var revoked sql.NullInt64
+	var mcpTools sql.NullString
 	if err := row.Scan(&d.ID, &d.UserID, &d.Name, &d.OS, &d.Arch, &d.PublicKey, &d.ShellVersion, &d.Grants, &d.RevokedGrants,
-		&created, &seen, &revoked); err != nil {
+		&created, &seen, &revoked, &mcpTools); err != nil {
 		return Device{}, err
 	}
+	d.MCPTools = mcpTools.String
 	d.CreatedAt, d.LastSeenAt, d.RevokedAt = fromMs(created), fromMs(seen), fromNullMs(revoked)
 	return d, nil
 }
@@ -46,9 +49,9 @@ func (s Store) CreateDevice(ctx context.Context, d Device) error {
 	if d.RevokedGrants == "" {
 		d.RevokedGrants = "[]"
 	}
-	_, err := s.q.Exec(ctx, `INSERT INTO devices (`+deviceCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+	_, err := s.q.Exec(ctx, `INSERT INTO devices (`+deviceCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		d.ID, d.UserID, d.Name, d.OS, d.Arch, d.PublicKey, d.ShellVersion, d.Grants, d.RevokedGrants,
-		Ms(d.CreatedAt), Ms(d.LastSeenAt), nullMs(d.RevokedAt))
+		Ms(d.CreatedAt), Ms(d.LastSeenAt), nullMs(d.RevokedAt), sql.NullString{String: d.MCPTools, Valid: d.MCPTools != ""})
 	return err
 }
 
@@ -104,5 +107,11 @@ func (s Store) TouchDevice(ctx context.Context, id string, at time.Time) error {
 // RevokeDevice ends the device: its key no longer dials and its tools are gone. The row stays for the record.
 func (s Store) RevokeDevice(ctx context.Context, id string, at time.Time) error {
 	_, err := s.q.Exec(ctx, `UPDATE devices SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL`, Ms(at), id)
+	return err
+}
+
+// UpdateDeviceMCPTools keeps the negotiated capabilities of the most recent link.
+func (s Store) UpdateDeviceMCPTools(ctx context.Context, id, tools string) error {
+	_, err := s.q.Exec(ctx, `UPDATE devices SET mcp_tools = ? WHERE id = ? AND revoked_at IS NULL`, tools, id)
 	return err
 }

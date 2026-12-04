@@ -6,7 +6,7 @@
 // and events it has, has(name) tells whether one is here, call(method, params) runs a method, on(event, cb) follows an
 // event. The page asks instead of guessing from the shell's name or version.
 (function () {
-  if (window.harnessly) return;
+  if (window !== window.top || window.harnessly) return;
   var invoke = function (cmd, args) {
     var ipc = window.__TAURI_INTERNALS__;
     return ipc ? ipc.invoke(cmd, args || {}) : Promise.reject(new Error('desktop bridge unavailable'));
@@ -64,7 +64,6 @@
     'dock.badge': function (a) { return invoke('set_dock_badge', { count: Number(p(a).count) || 0 }); },
     'app.locale': function (a) { return invoke('set_locale', { locale: String(p(a).locale) }); },
     'app.theme': function (a) { return invoke('set_native_theme', { theme: String(p(a).theme) }); },
-    'app.connect': function (a) { return invoke('connect', { url: String(p(a).url) }); },
     'updates.check': function () { return invoke('check_for_updates'); },
     'updates.install': function () { return invoke('install_update'); },
     'tray.status': function (a) {
@@ -87,9 +86,9 @@
     'device.token.clear': function () { return invoke('device_token_clear'); },
     'system.resources': function () { return invoke('get_system_resources'); },
     'files.path': function (a) { return Promise.resolve(pathForFile(p(a).file)); },
-    'browser.pane.open': function (a) {
+    'browser.pane.open.v2': function (a) {
       a = p(a);
-      return invoke('pane_browser_open', { tab: String(a.tab), url: String(a.url), script: String(a.script), bounds: a.bounds });
+      return invoke('pane_browser_open', { tab: String(a.tab), url: String(a.url), bounds: a.bounds });
     },
     'browser.pane.bounds': function (a) {
       a = p(a);
@@ -100,15 +99,8 @@
       return invoke('pane_browser_history', { tab: String(p(a).tab), step: Number(p(a).step) | 0 });
     },
     'browser.pane.close': function (a) { return invoke('pane_browser_close', { tab: String(p(a).tab) }); },
-    'browser.pane.act': function (a) {
-      a = p(a);
-      return invoke('pane_browser_act', { tab: String(a.tab), message: a.message, timeoutMs: Number(a.timeoutMs) || 0 });
-    },
     // Push of the iOS app (plugins/push): the device's APNs token, asked once the person allows notifications.
     'push.token': function () { return invoke('plugin:harnessly-push|token'); },
-    'browser.helper.status': function () { return invoke('browser_helper_status'); },
-    'browser.helper.enable': function (a) { return invoke('browser_helper_enable', { enabled: p(a).enabled === true }); },
-    'browser.helper.send': function (a) { return invoke('browser_helper_send', { message: String(p(a).message) }); },
     // This computer as a device of the hub (device.rs): the hub's agents reach it with the window closed, with the rights
     // the person turns on here; every right turned on is asked again in the app's own dialog.
     'hub.device.begin': function () { return invoke('device_begin'); },
@@ -142,7 +134,6 @@
       take();
       return function () { window.removeEventListener('harnessly:push-open', take); };
     },
-    'browser.helper': windowEvent('harnessly:browser-helper', function (e) { return e.detail; }),
   };
   /* schema:end */
   // Push is the iOS app's: the desktop shells notify through notify.show and the browser's Web Push.
@@ -159,12 +150,6 @@
     Object.keys(methods).forEach(function (name) { if (name.indexOf('browser.pane.') === 0) delete methods[name]; });
     delete events['browser.pane'];
   }
-  // The agent's browser on this computer (browser_helper.rs): only where the shell can run it.
-  if (window.__HARNESSLY_BROWSER_HELPER__ !== true) {
-    Object.keys(methods).forEach(function (name) { if (name.indexOf('browser.helper.') === 0) delete methods[name]; });
-    delete events['browser.helper'];
-  }
-
   // The hub reaches a computer through the app on macOS only (screen capture, open, the keychain).
   if ((window.__HARNESSLY_SHELL__ || {}).os !== 'macos') {
     Object.keys(methods).forEach(function (name) { if (name.indexOf('hub.device.') === 0) delete methods[name]; });

@@ -36,6 +36,8 @@ export interface IMoveTarget {
   checks: readonly IMoveCheck[];
   /** The project's files can come along: the repository, the commit and a clean tree are there. */
   filesOk: boolean;
+  changesOk?: boolean;
+  needsBundle?: boolean;
   agents: readonly IMoveAgent[];
 }
 
@@ -77,6 +79,7 @@ export interface IMoveRequest {
   profile?: string;
   model: { id: string };
   withoutFiles: boolean;
+  withChanges?: boolean;
 }
 
 export interface IMoveResult {

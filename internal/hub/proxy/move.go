@@ -226,15 +226,17 @@ type targetAgent struct {
 }
 
 type moveTarget struct {
-	MachineID string        `json:"machineId"`
-	Name      string        `json:"name"`
-	OrgName   string        `json:"orgName"`
-	Online    bool          `json:"online"`
-	OK        bool          `json:"ok"`
-	Code      string        `json:"code,omitempty"`
-	Checks    any           `json:"checks"`
-	FilesOK   bool          `json:"filesOk"`
-	Agents    []targetAgent `json:"agents"`
+	MachineID   string        `json:"machineId"`
+	Name        string        `json:"name"`
+	OrgName     string        `json:"orgName"`
+	Online      bool          `json:"online"`
+	OK          bool          `json:"ok"`
+	Code        string        `json:"code,omitempty"`
+	Checks      any           `json:"checks"`
+	FilesOK     bool          `json:"filesOk"`
+	ChangesOK   bool          `json:"changesOk,omitempty"`
+	NeedsBundle bool          `json:"needsBundle,omitempty"`
+	Agents      []targetAgent `json:"agents"`
 }
 
 // moveTargets is where a chat can go: every other machine of the person, with its organization, and what it can take.
@@ -257,10 +259,11 @@ func (s *Service) moveTargets(w http.ResponseWriter, r *http.Request, u store.Us
 		return
 	}
 	var d struct {
-		Project    *json.RawMessage `json:"project"`
-		Clean      bool             `json:"clean"`
-		Busy       bool             `json:"busy"`
-		HasHistory bool             `json:"hasHistory"`
+		Project         *json.RawMessage `json:"project"`
+		Clean           bool             `json:"clean"`
+		Busy            bool             `json:"busy"`
+		HasHistory      bool             `json:"hasHistory"`
+		SupportsChanges bool             `json:"supportsChanges"`
 	}
 	if fail := s.moveCall(ctx, u, src.m, "describe", map[string]string{"conversationId": conv}, &d); fail != nil {
 		writeMoveFail(w, fail)
@@ -294,7 +297,7 @@ func (s *Service) moveTargets(w http.ResponseWriter, r *http.Request, u store.Us
 		wg.Add(1)
 		safego.Go("proxy moveTargets", func() {
 			defer wg.Done()
-			targets[i] = s.probeTarget(ctx, u, f, d.Project)
+			targets[i] = s.probeTarget(ctx, u, f, d.Project, d.SupportsChanges)
 		})
 	}
 	wg.Wait()
@@ -337,7 +340,7 @@ func (s *Service) moveResumeTargets(ctx context.Context, w http.ResponseWriter, 
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			targets[i] = s.probeTarget(ctx, u, names[i], nil)
+			targets[i] = s.probeTarget(ctx, u, names[i], nil, false)
 		}()
 	}
 	wg.Wait()
@@ -348,7 +351,7 @@ func (s *Service) moveResumeTargets(ctx context.Context, w http.ResponseWriter, 
 }
 
 // probeTarget asks a machine of the fleet what it would need to take the chat.
-func (s *Service) probeTarget(ctx context.Context, u store.User, f FleetMachine, project *json.RawMessage) moveTarget {
+func (s *Service) probeTarget(ctx context.Context, u store.User, f FleetMachine, project *json.RawMessage, supportsChanges bool) moveTarget {
 	t := moveTarget{MachineID: f.ID, Name: f.Name, OrgName: f.OrgName, Online: f.Online, Checks: []any{}, Agents: []targetAgent{}}
 	if !f.Online {
 		t.Code = "machine_offline"
@@ -360,11 +363,13 @@ func (s *Service) probeTarget(ctx context.Context, u store.User, f FleetMachine,
 		return t
 	}
 	var p struct {
-		Checks  any           `json:"checks"`
-		FilesOK bool          `json:"filesOk"`
-		Agents  []targetAgent `json:"agents"`
+		Checks          any           `json:"checks"`
+		FilesOK         bool          `json:"filesOk"`
+		SupportsChanges bool          `json:"supportsChanges"`
+		NeedsBundle     bool          `json:"needsBundle"`
+		Agents          []targetAgent `json:"agents"`
 	}
-	if fail := s.moveCall(ctx, u, m, "preflight", map[string]any{"project": project}, &p); fail != nil {
+	if fail := s.moveCall(ctx, u, m, "preflight", map[string]any{"project": project, "withChanges": supportsChanges}, &p); fail != nil {
 		t.Online, t.Code = fail.Code != "machine_offline" && t.Online, fail.Code
 		return t
 	}
@@ -372,6 +377,8 @@ func (s *Service) probeTarget(ctx context.Context, u store.User, f FleetMachine,
 		t.Checks = p.Checks
 	}
 	t.FilesOK = p.FilesOK
+	t.ChangesOK = supportsChanges && p.SupportsChanges && p.FilesOK
+	t.NeedsBundle = t.ChangesOK && p.NeedsBundle
 	if p.Agents != nil {
 		t.Agents = p.Agents
 	}
@@ -394,6 +401,7 @@ type moveRequest struct {
 		Effort string `json:"effort"`
 	} `json:"model"`
 	WithoutFiles bool `json:"withoutFiles"`
+	WithChanges  bool `json:"withChanges,omitempty"`
 }
 
 // moveRun carries the chat. The source stays what it was until the target has the chat: whatever fails before the last
@@ -445,7 +453,8 @@ func (s *Service) moveRun(w http.ResponseWriter, r *http.Request, u store.User) 
 		Fence     string          `json:"fence"`
 	}
 	if fail := s.moveCall(ctx, u, src.m, "export", map[string]any{
-		"opId": req.OpID, "conversationId": req.ConvID, "withoutFiles": req.WithoutFiles, "key": key,
+		"opId": req.OpID, "conversationId": req.ConvID, "withoutFiles": req.WithoutFiles,
+		"withChanges": req.WithChanges && !req.WithoutFiles, "key": key,
 	}, &exp); fail != nil {
 		writeMoveFail(w, fail)
 		return

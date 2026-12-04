@@ -13,6 +13,7 @@ ap.add_argument("--mcp", required=True, help="the MCP address: the runtime's /ap
 ap.add_argument("--token", help="file with the runtime's cli-token")
 ap.add_argument("--page", required=True, help="the page to click on")
 ap.add_argument("--out", help="JSON report")
+ap.add_argument("--device", help="paired desktop ID; omit to drive the VM browser")
 a = ap.parse_args()
 token = open(a.token).read().strip() if a.token else ""
 url = a.mcp
@@ -36,6 +37,8 @@ def rpc(method, params=None):
 
 
 def call(name, **args):
+    if a.device:
+        args["device"] = a.device
     t = time.monotonic()
     r = rpc("tools/call", {"name": name, "arguments": args})
     text = "".join(c.get("text", "") for c in r.get("content", []) if c.get("type") == "text")
@@ -54,9 +57,15 @@ ref = next((m.group(1) for line in snap.splitlines() if "Press me" in line and (
 if not ref:
     raise SystemExit("no button in the snapshot")
 _, report["click_ms"] = call("chrome_click", id=ref)
-_, report["wait_ms"] = call("chrome_wait_for", text="Clicked by the agent", timeout_ms=10000)
-title, _ = call("chrome_evaluate", expression="document.title")
-report["clicked"] = "clicked" in title
+started = time.monotonic()
+report["clicked"] = False
+while time.monotonic() - started < 10:
+    text, _ = call("chrome_snapshot")
+    if "Clicked by the agent" in text:
+        report["clicked"] = True
+        break
+    time.sleep(0.25)
+report["wait_ms"] = round((time.monotonic() - started) * 1000)
 if a.out:
     json.dump(report, open(a.out, "w"), indent=2)
 print(json.dumps(report))

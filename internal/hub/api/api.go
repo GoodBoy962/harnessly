@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"crypto/x509"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"github.com/ly-solutions/harnessly/internal/apptoken"
 	"github.com/ly-solutions/harnessly/internal/filestore"
@@ -35,6 +36,7 @@ import (
 	"github.com/ly-solutions/harnessly/internal/hub/devices"
 	"github.com/ly-solutions/harnessly/internal/hub/dist"
 	"github.com/ly-solutions/harnessly/internal/hub/docs"
+	"github.com/ly-solutions/harnessly/internal/hub/dot"
 	"github.com/ly-solutions/harnessly/internal/hub/efficiency"
 	"github.com/ly-solutions/harnessly/internal/hub/env"
 	"github.com/ly-solutions/harnessly/internal/hub/eval"
@@ -204,7 +206,9 @@ type Hub struct {
 	// DeviceRegistry is the links of the people's desktop shells, apart from the machines'.
 	DeviceRegistry *link.Registry
 	Devices        *devices.Service
-	Registry       *link.Registry
+	// Dot is the proactive agent in the hub, gated by rollout switch hub-dot.
+	Dot      *dot.Service
+	Registry *link.Registry
 	// Jobs is the pool of builders and the queue of heavy jobs; nil with HUB_BUILDERS=off.
 	Jobs   *jobs.Service
 	Events *events.Broker
@@ -601,7 +605,7 @@ func New(o Options) (*Hub, error) {
 	h.Machines = machines.New(machines.Deps{
 		Config: cfg, DB: db, Auth: h.Auth, Spaces: h.Spaces, Reg: h.Registry, Tickets: h.Tickets, Limiter: o.Limiter, Log: log, Now: o.Now,
 		OnRevoked: func(machineID string) { px.Forget(machineID) }, Usage: usageSink, Budget: budgetSink, Env: envSink,
-		Provider: prov, Features: machineFeatures, Publisher: o.Publisher, Design: h.Design, Projects: &projreg.Service{DB: db, Log: log, Now: o.Now}, NoticeSlot: hubNoticeSlot{h}, Docs: h.Docs, Proposals: h.Env, TbotJoin: h.TbotJoin, APNs: apnsSink, Automations: h.Automations,
+		Provider: prov, Features: machineFeatures, Publisher: o.Publisher, Design: h.Design, Projects: &projreg.Service{DB: db, Log: log, Now: o.Now}, NoticeSlot: hubNoticeSlot{h}, Docs: h.Docs, Proposals: h.Env, TbotJoin: h.TbotJoin, APNs: apnsSink, Automations: hubAutomationsSink{h},
 		History: historySink, Sources: sourcesSink, Switches: h.Switches, Notice: noticeOf(o.Mailer),
 	})
 	if cfg.Builders {
@@ -678,6 +682,25 @@ func New(o Options) (*Hub, error) {
 	}
 	h.Devices = devices.New(devices.Deps{DB: db, Dialer: h.Dialer, Reg: h.DeviceRegistry, Limiter: o.Limiter,
 		Require: h.Auth.Require, Log: log, Now: o.Now, Gate: h.Switches})
+	h.Dot = dot.New(dot.Deps{
+		DB: db, Gate: h.Switches, Links: h.Registry, Limiter: o.Limiter,
+		Require: h.Auth.Require, Log: log, Now: o.Now,
+		// The worker reports through the machine agent's /automations/report, like a routine.
+		PortEnv: cfg.AutomationsPortEnv, EnvPrefix: dot.EnvPrefixOf(cfg.AutomationsTokenEnv),
+		Bell: func(ctx context.Context, userID, email, icon, key, title, text, link string) bool {
+			return h.Notices.RingAs(ctx, userID, email, icon, key, title, text, link)
+		},
+		Telegram: func(ctx context.Context, userID, text string) bool {
+			if h.Sources == nil {
+				return false
+			}
+			via, err := h.Sources.PushSelf(ctx, userID, text)
+			if err != nil && !errors.Is(err, sources.ErrNoSelfPush) {
+				log.Warn("dot telegram push", "user", userID, "connection", via, "err", err)
+			}
+			return err == nil
+		},
+	})
 
 	if err := h.newSites(o); err != nil {
 		return nil, err
@@ -863,6 +886,8 @@ func New(o Options) (*Hub, error) {
 	// The people's desktop shells as devices (docs/hub/devices.md): each endpoint answers 404 to a person without the
 	// rollout switch hub-devices.
 	h.Devices.Mount(mux)
+	// Proactive agent Dot: gated per-person by rollout switch hub-dot (404 when off).
+	h.Dot.Mount(mux)
 	// Messages between agents of different machines (docs/hub/peers.md): off unless HUB_PEERS=on, and then the paths
 	// fall through to the 404 below, which the agent reads as "this hub does not carry them".
 	if h.cfg.Peers {
@@ -1125,6 +1150,8 @@ func (h *Hub) Run(ctx context.Context) {
 	}
 	// queued automation runs, started on their owners' machines (HUB_AUTOMATIONS)
 	safego.Go("automations", func() { h.lead.Lead(ctx, "automations", h.Automations.Run) })
+	// proactive agent Dot alarms, TTL cleanup, timeout reaper, and hidden worker pool
+	safego.Go("dot", func() { h.lead.Lead(ctx, "dot", h.Dot.Run) })
 	if h.Sources != nil && !h.sourcesManual {
 		safego.Go("sources", func() { h.lead.Lead(ctx, "sources", h.Sources.Run) })
 		safego.Go("org-triggers", func() { h.lead.Lead(ctx, "org-triggers", h.OrgTriggers.Run) })
@@ -1401,6 +1428,19 @@ func (l registryLink) Online(machineID string) bool { return l.r.Get(machineID) 
 
 func (l registryLink) Do(ctx context.Context, machineID, op string, params any, timeout time.Duration) (json.RawMessage, error) {
 	return l.r.Do(ctx, machineID, op, params, timeout)
+}
+
+// hubAutomationsSink hands a machine agent's automations.result to Dot when the run is a Dot worker's, else
+// to the automations; Dot is made after the machines.
+type hubAutomationsSink struct{ h *Hub }
+
+func (a hubAutomationsSink) Event(m store.Machine, ev link.Event) {
+	if ev.Name == hubproto.EventAutomationResult && a.h.Dot != nil && a.h.Dot.MachineReport(m.ID, ev.Raw) {
+		return
+	}
+	if a.h.Automations != nil {
+		a.h.Automations.Event(m, ev)
+	}
 }
 
 // hubNoticeSlot hands the machines' smart notice to the hub's notices, made after the machines.

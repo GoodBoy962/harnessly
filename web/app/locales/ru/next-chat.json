@@ -19,6 +19,7 @@
   "next.ask.ownHint": "Свой вариант — напишите в поле ниже",
   "next.ask.retry": "Повторить",
   "next.ask.send": "Отправить ответы",
+  "next.ask.sendToChat": "Отправить в чат",
   "next.ask.slow": "Агент принимает ответ дольше обычного…",
   "next.ask.stepOf": "{n} из {total}",
   "next.ask.unfold": "Развернуть вопрос",

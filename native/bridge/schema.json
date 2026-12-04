@@ -59,7 +59,7 @@
       "result": "void"
     },
     "app.connect": {
-      "doc": "Points the app at another server (the window navigates there); false for an address it does not take.",
+      "doc": "Retired. Current shells and pages disable this capability.",
       "params": {
         "url": "string"
       },
@@ -114,11 +114,20 @@
       "result": "string"
     },
     "browser.pane.open": {
-      "doc": "Opens a site of the pane's browser tab in a webview of the window, over the box the page keeps for it.",
+      "doc": "Retired. Current shells and pages disable this capability.",
       "params": {
         "tab": "string",
         "url": "string",
         "script": "string",
+        "bounds": "{ x: number; y: number; width: number; height: number }"
+      },
+      "result": "void"
+    },
+    "browser.pane.open.v2": {
+      "doc": "Opens or shows a native pane tab for an HTTP(S) address.",
+      "params": {
+        "tab": "string",
+        "url": "string",
         "bounds": "{ x: number; y: number; width: number; height: number }"
       },
       "result": "void"
@@ -156,7 +165,7 @@
       "result": "void"
     },
     "browser.pane.act": {
-      "doc": "Runs an agent's action inside the site of a tab and answers its result.",
+      "doc": "Retired. Current shells and pages disable this capability.",
       "params": {
         "tab": "string",
         "message": "unknown",
@@ -170,19 +179,19 @@
       "result": "{ env: 'production' | 'sandbox'; token: string } | null"
     },
     "browser.helper.status": {
-      "doc": "The agent's browser on this computer (a Chromium the app downloads on first use): whether it can run here, is on, its state, this computer's id and name. The page that asks gets its events; a browser the person turned on starts here.",
+      "doc": "Retired. Current shells and pages disable this capability.",
       "params": {},
       "result": "{ available: boolean; enabled: boolean; state: 'off' | 'downloading' | 'starting' | 'running' | 'failed'; downloaded: number; error?: string; device: string; computer: string }"
     },
     "browser.helper.enable": {
-      "doc": "Turns the agent's browser on this computer on (downloading it the first time, starting it again after a crash) or off; answers its state.",
+      "doc": "Retired. Current shells and pages disable this capability.",
       "params": {
         "enabled": "boolean"
       },
       "result": "{ available: boolean; enabled: boolean; state: 'off' | 'downloading' | 'starting' | 'running' | 'failed'; downloaded: number; error?: string; device: string; computer: string }"
     },
     "browser.helper.send": {
-      "doc": "Sends one CDP message to the agent's browser on this computer.",
+      "doc": "Retired. Current shells and pages disable this capability.",
       "params": {
         "message": "string"
       },
@@ -249,7 +258,7 @@
       "payload": "{ tabId: string; workspaceId?: string; machine?: string; kind?: string }"
     },
     "browser.helper": {
-      "doc": "The agent's browser on this computer: its new state, or CDP messages it sent.",
+      "doc": "Retired. Current shells and pages disable this capability.",
       "payload": "{ status?: Record<string, unknown>; messages?: string[] }"
     }
   }

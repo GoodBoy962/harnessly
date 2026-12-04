@@ -673,6 +673,12 @@ as <peer-message person=… machine=… chat=… ref=…>…</peer-message>: bui
 "harnessly peers send <ref> …"; the envelope carries no command to copy. The
 other side decides who may write to it (Settings → Machines → «Связь между агентами»); a refusal says why.
 `,
+	"dot": `harnessly dot report --summary TEXT [--outcome quiet|urgent] [--body TEXT]
+
+  Only inside a run of the hub's Dot (its worker): sends the run's result to this machine's agent, which hands it to
+  the hub. quiet closes the case silently (already done or cancelled), urgent tells the person now, no --outcome is an
+  ordinary line in the chat. The run's id, token and the agent's port come from the run's environment.
+`,
 	"routine": `harnessly routine [list] | show ID | create FLAGS | set ID FLAGS | pause ID | resume ID | run ID | fire ID --text T|- | fire-key ID | runs ID | forget ID | delete ID
 
   harnessly routine create --name "Дайджест дня" --cron "0 9 * * 1-5" --words "по будням в 9:00" \

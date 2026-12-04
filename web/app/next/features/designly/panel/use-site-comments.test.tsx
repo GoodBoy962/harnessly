@@ -9,7 +9,7 @@ vi.mock('@/next/features/designly/sdk/toast', () => ({ toast }));
 const fetchSiteComments = vi.fn<() => Promise<ISiteComment[]>>();
 vi.mock('@/next/features/designly/panel/api', async (orig) => ({
   ...(await orig<typeof import('@/next/features/designly/panel/api')>()),
-  fetchSiteComments: () => fetchSiteComments(),
+  readSiteComments: async () => ({ list: await fetchSiteComments(), sig: '' }),
 }));
 
 const { useSiteComments } = await import('@/next/features/designly/panel/use-site-comments');

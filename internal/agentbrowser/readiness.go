@@ -168,7 +168,7 @@ func (m *Manager) ReadyFor(ctx context.Context, conv string) Status {
 		return Status{T: "status", State: "error", Error: err.Error()}
 	}
 	if p.Kind == "attached" {
-		return m.attachedStatus(p)
+		return attachedStatus(p)
 	}
 	return m.Ready(ctx)
 }
@@ -183,18 +183,15 @@ func (m *Manager) RetryFor(ctx context.Context, conv string) Status {
 		return Status{T: "status", State: "error", Error: err.Error()}
 	}
 	if p.Kind == "attached" {
-		return m.attachedStatus(p)
+		return attachedStatus(p)
 	}
 	return m.Retry(ctx)
 }
 
-// attachedStatus is "up" for an attached Chrome, unless it is a desktop app's browser whose app is not connected.
-func (m *Manager) attachedStatus(p Profile) Status {
-	if device := DesktopDevice(p.CDP); device != "" {
-		if !m.desktop.Connected(device) {
-			return Status{T: "status", State: "error", Error: ErrDesktopOffline.Error()}
-		}
-		return Status{T: "status", State: "up", Hint: "Using the browser of the desktop app"}
+// Existing desktop profiles remain visible in Settings with a reason they cannot be used.
+func attachedStatus(p Profile) Status {
+	if strings.HasPrefix(p.CDP, retiredDesktopScheme) {
+		return Status{T: "status", State: "error", Error: errRetiredDesktop.Error()}
 	}
 	return Status{T: "status", State: "up", Hint: "Using externally managed Chrome"}
 }

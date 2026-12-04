@@ -1,7 +1,5 @@
 //! Harnessly native shell: one window per view of a Harnessly runtime or hub, the same web page the browser shows.
 
-mod browser_helper;
-mod browser_helper_bridge;
 mod config;
 mod deeplink;
 #[cfg(desktop)]
@@ -36,15 +34,14 @@ use tauri_plugin_deep_link::DeepLinkExt;
 use tauri_plugin_notification::NotificationExt;
 use tauri_plugin_opener::OpenerExt;
 use url::Url;
-use url_policy::Navigation;
+use url_policy::{Navigation, APP_ORIGIN};
 use window_state::Rect;
 
 const BRIDGE: &str = include_str!("bridge.js");
 const MIN_SIZE: (f64, f64) = (800.0, 500.0);
 const DARK_BACKGROUND: tauri::window::Color = tauri::window::Color(9, 9, 11, 255);
 /// The commands a page of the configured origin may call (the shell's bridge, bridge.js).
-const BRIDGE_PERMISSIONS: [&str; 32] = [
-    "allow-connect",
+const BRIDGE_PERMISSIONS: &[&str] = &[
     "allow-dropped-files",
     "allow-get-system-resources",
     "allow-check-for-updates",
@@ -65,12 +62,8 @@ const BRIDGE_PERMISSIONS: [&str; 32] = [
     "allow-pane-browser-go",
     "allow-pane-browser-history",
     "allow-pane-browser-close",
-    "allow-pane-browser-act",
     // push.token and push.open of the iOS app (plugins/push); nothing answers them on other systems.
     "harnessly-push:default",
-    "allow-browser-helper-status",
-    "allow-browser-helper-enable",
-    "allow-browser-helper-send",
     "allow-device-begin",
     "allow-device-finish",
     "allow-device-status",
@@ -78,10 +71,6 @@ const BRIDGE_PERMISSIONS: [&str; 32] = [
     "allow-device-choose-folder",
     "allow-device-forget",
 ];
-#[cfg(any(windows, target_os = "android"))]
-const APP_PAGE: &str = "http://tauri.localhost/index.html";
-#[cfg(not(any(windows, target_os = "android")))]
-const APP_PAGE: &str = "tauri://localhost/index.html";
 
 struct Shell {
     config_path: PathBuf,
@@ -146,7 +135,7 @@ fn ensure_bridge(app: &AppHandle, url: &str) {
     }
     let mut cap = CapabilityBuilder::new(format!("bridge-{}", bridged.len())).local(false).remote(pattern.clone()).webview("main").webview("window-*");
     for permission in BRIDGE_PERMISSIONS {
-        cap = cap.permission(permission);
+        cap = cap.permission(*permission);
     }
     match app.add_capability(cap) {
         Ok(()) => {
@@ -169,10 +158,9 @@ fn open_in(app: &AppHandle, view: &Webview, target: &str) {
 }
 
 fn open_safe_external(app: &AppHandle, url: &str) {
-    if url_policy::is_safe_external_url(url) {
-        if let Err(err) = app.opener().open_url(url, None::<&str>) {
-            eprintln!("[native] open {url}: {err}");
-        }
+    let Some(url) = url_policy::external_url(url) else { return };
+    if let Err(err) = app.opener().open_url(url.as_str(), None::<&str>) {
+        eprintln!("[native] open {url}: {err}");
     }
 }
 
@@ -209,9 +197,8 @@ fn work_areas(app: &AppHandle) -> Vec<Rect> {
 /// page compares the version with its manifest's minShell (HRN-1898).
 fn bridge_script(env: &HashMap<String, String>, version: &str) -> String {
     let on = pane_browser_enabled(env);
-    let helper = browser_helper_bridge::available();
     format!(
-        "window.__HARNESSLY_PANE_BROWSER__={on};window.__HARNESSLY_BROWSER_HELPER__={helper};\nwindow.__HARNESSLY_SHELL__={};\n{BRIDGE}",
+        "window.__HARNESSLY_PANE_BROWSER__={on};\nwindow.__HARNESSLY_SHELL__={};\n{BRIDGE}",
         shell_info(version)
     )
 }
@@ -372,6 +359,9 @@ fn handle_deep_link(app: &AppHandle, raw: &str) {
 /// Called by the start page: navigates the window when an address is known, else returns the recent servers.
 #[tauri::command]
 async fn startup(app: AppHandle, webview: Webview) -> Result<Option<Vec<String>>, String> {
+    if !is_connect_webview(&webview) {
+        return Err("only the app's connect page starts a session".into());
+    }
     let resolver = app.clone();
     let url = tauri::async_runtime::spawn_blocking(move || resolve_start(&resolver)).await.map_err(|e| e.to_string())?;
     let shell = app.state::<Shell>();
@@ -390,7 +380,7 @@ async fn startup(app: AppHandle, webview: Webview) -> Result<Option<Vec<String>>
 
 #[tauri::command]
 fn connect(app: AppHandle, webview: Webview, url: String) -> bool {
-    if !is_trusted_webview(&app, &webview) {
+    if !is_connect_webview(&webview) {
         return false;
     }
     let Some(url) = config::normalize_remote_url(&url) else { return false };
@@ -405,12 +395,18 @@ fn connect(app: AppHandle, webview: Webview, url: String) -> bool {
 }
 
 #[tauri::command]
-fn recent_servers(app: AppHandle) -> Vec<String> {
+fn recent_servers(app: AppHandle, webview: Webview) -> Vec<String> {
+    if !is_connect_webview(&webview) {
+        return Vec::new();
+    }
     app.state::<Shell>().config().recent_remote_urls
 }
 
 #[tauri::command]
-fn forget_server(app: AppHandle, url: String) -> Vec<String> {
+fn forget_server(app: AppHandle, webview: Webview, url: String) -> Vec<String> {
+    if !is_connect_webview(&webview) {
+        return Vec::new();
+    }
     let shell = app.state::<Shell>();
     let target_origin = origin_of(&url);
     shell.update_config(|cfg| cfg.recent_remote_urls = config::remove_recent_remote_url(&cfg.recent_remote_urls, &url));
@@ -423,23 +419,28 @@ fn forget_server(app: AppHandle, url: String) -> Vec<String> {
     shell.config().recent_remote_urls
 }
 
-/// Checks that the calling webview is on the currently connected server's origin (or the local app shell),
-/// so an origin forgotten or switched away from cannot keep invoking bridge commands.
+fn is_connect_webview(webview: &Webview) -> bool {
+    webview.label() == webview.window().label()
+        && webview.url().is_ok_and(|url| url_policy::is_connect_page(&url))
+}
+
+/// An origin with a previously installed ACL still needs to match the currently connected server.
 fn is_trusted_webview(app: &AppHandle, webview: &Webview) -> bool {
-    let Ok(url) = webview.url() else { return false };
-    let caller = url.as_str();
-    if caller == APP_PAGE || caller.starts_with("tauri://localhost/") || caller.starts_with("http://tauri.localhost/") {
-        return true;
+    if webview.label() != webview.window().label() {
+        return false;
     }
-    let Some(caller_origin) = origin_of(caller) else { return false };
+    let Ok(url) = webview.url() else { return false };
     let shell = app.state::<Shell>();
-    let cur = shell.current_url.lock().unwrap();
-    cur.as_deref().and_then(origin_of).as_deref() == Some(caller_origin.as_str())
+    let current = shell.current_url.lock().unwrap();
+    url_policy::is_active_hub(&url, current.as_deref())
 }
 
 /// Back to local mode: the saved server is dropped and the start page looks for a local runtime again.
 #[tauri::command]
-fn use_local(app: AppHandle) {
+fn use_local(app: AppHandle, webview: Webview) {
+    if !is_connect_webview(&webview) {
+        return;
+    }
     let shell = app.state::<Shell>();
     shell.update_config(|cfg| cfg.server = Some(ServerConfig { mode: "local".into(), remote_url: None }));
     *shell.current_url.lock().unwrap() = None;
@@ -498,6 +499,9 @@ fn bring_forward(view: &Webview) {
 
 /// A window event of the bridge (bridge.js turns it into the page's `harnessly.on(...)` event).
 fn dispatch(view: &Webview, name: &str, detail: &serde_json::Value) {
+    if !is_trusted_webview(view.app_handle(), view) {
+        return;
+    }
     let name = serde_json::Value::from(name);
     let _ = view.eval(format!("window.dispatchEvent(new CustomEvent({name}, {{ detail: {detail} }}))"));
 }
@@ -678,13 +682,16 @@ fn set_dock_badge(app: AppHandle, webview: Webview, count: i64) {
 }
 
 #[tauri::command]
-fn set_locale(app: AppHandle, locale: String) {
+fn set_locale(app: AppHandle, webview: Webview, locale: String) {
+    if !is_trusted_webview(&app, &webview) {
+        return;
+    }
     app.state::<Shell>().update_config(|cfg| cfg.locale = Some(locale));
 }
 
 #[tauri::command]
-fn set_native_theme(app: AppHandle, theme: String) {
-    if !url_policy::is_theme_source(&theme) {
+fn set_native_theme(app: AppHandle, webview: Webview, theme: String) {
+    if !is_trusted_webview(&app, &webview) || !url_policy::is_theme_source(&theme) {
         return;
     }
     #[cfg(desktop)]
@@ -753,7 +760,7 @@ fn on_menu(app: &AppHandle, id: &str) {
     let Some(view) = primary_window(app) else { return };
     match id {
         "switch-server" => {
-            if let Ok(url) = Url::parse(&format!("{APP_PAGE}?connect=1")) {
+            if let Ok(url) = Url::parse(&format!("{APP_ORIGIN}/index.html?connect=1")) {
                 let _ = view.navigate(url);
             }
         }
@@ -812,10 +819,6 @@ pub fn run() {
             pane_browser::pane_browser_go,
             pane_browser::pane_browser_history,
             pane_browser::pane_browser_close,
-            pane_browser::pane_browser_act,
-            browser_helper_bridge::browser_helper_status,
-            browser_helper_bridge::browser_helper_enable,
-            browser_helper_bridge::browser_helper_send,
             #[cfg(desktop)]
             device::device_begin,
             #[cfg(desktop)]
@@ -835,9 +838,6 @@ pub fn run() {
             let path = config_path(&handle, &env);
             let cfg = std::fs::read_to_string(&path).map(|raw| config::parse_app_config(&raw)).unwrap_or_default();
             let deep_links = config::deep_links_enabled(&cfg, &env);
-            // The agent's browser lives beside config.json; nothing is there until the person turns it on.
-            let browser_root = path.parent().map(|dir| dir.join("browser")).unwrap_or_else(|| PathBuf::from("browser"));
-            app.manage(browser_helper_bridge::Browser::new(browser_root));
             app.manage(pane_browser::Panes::default());
             app.manage(notification_clicks::Owners::default());
             #[cfg(desktop)]
@@ -946,7 +946,6 @@ pub fn run() {
             app.state::<Shell>().quitting.store(true, Ordering::SeqCst);
         }
         RunEvent::Exit => {
-            app.state::<browser_helper_bridge::Browser>().stop();
             #[cfg(desktop)]
             updates::install_on_quit(app);
             #[cfg(desktop)]

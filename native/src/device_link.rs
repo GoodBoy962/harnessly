@@ -10,7 +10,10 @@ use ring::rand::{SecureRandom, SystemRandom};
 use ring::signature::{Ed25519KeyPair, KeyPair};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use std::future::Future;
 use std::path::{Path, PathBuf};
+use std::pin::Pin;
+use std::sync::atomic::AtomicU8;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::sync::{mpsc, watch};
@@ -205,6 +208,50 @@ impl KeyStore {
     }
 
     #[cfg(target_os = "macos")]
+    pub fn get_or_create(&self, id: &str) -> Result<[u8; 32], String> {
+        let entry = Self::entry(id)?;
+        match entry.get_password() {
+            Ok(raw) => seed_from_text(&raw),
+            Err(keyring::Error::NoEntry) => {
+                let key = new_seed()?;
+                self.put(id, &key)?;
+                Ok(key)
+            }
+            Err(err) => Err(err.to_string()),
+        }
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    pub fn get_or_create(&self, id: &str) -> Result<[u8; 32], String> {
+        match std::fs::read_to_string(self.path(id)) {
+            Ok(raw) => seed_from_text(&raw),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                let key = new_seed()?;
+                self.put(id, &key)?;
+                Ok(key)
+            }
+            Err(err) => Err(err.to_string()),
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    pub fn erase(&self, id: &str) -> Result<(), String> {
+        match Self::entry(id)?.delete_credential() {
+            Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+            Err(err) => Err(err.to_string()),
+        }
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    pub fn erase(&self, id: &str) -> Result<(), String> {
+        match std::fs::remove_file(self.path(id)) {
+            Ok(()) => Ok(()),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(err) => Err(err.to_string()),
+        }
+    }
+
+    #[cfg(target_os = "macos")]
     pub fn put(&self, id: &str, seed: &[u8; 32]) -> Result<(), String> {
         Self::entry(id)?.set_password(&b64_std(seed)).map_err(|e| format!("keychain: {e}"))
     }
@@ -286,10 +333,16 @@ pub struct Status {
     pub last_call: Option<String>,
 }
 
+pub type MCPReply = Pin<Box<dyn Future<Output = Value> + Send>>;
+pub type MCPHandler = dyn Fn(Arc<AtomicU8>, Value) -> MCPReply + Send + Sync;
+type PersistRevocation = dyn Fn(&Grants) -> Result<(), String> + Send + Sync;
+
 /// What the link shares with the app: the rights (the app changes them, the link reads them), the status, and what
 /// the app does when the hub changes them or disconnects the device.
 pub struct Shared {
     pub grants: Mutex<Grants>,
+    mcp: Option<Box<MCPHandler>>,
+    persist_revocation: Option<Box<PersistRevocation>>,
     pub status: Mutex<Status>,
     out: Mutex<Option<mpsc::UnboundedSender<String>>>,
     /// Saves the rights after the hub took some away.
@@ -306,11 +359,36 @@ impl Shared {
     ) -> Arc<Shared> {
         Arc::new(Shared {
             grants: Mutex::new(grants),
+            mcp: None,
+            persist_revocation: None,
             status: Mutex::new(Status { state: "off".into(), ..Default::default() }),
             out: Mutex::new(None),
             on_grants,
             on_revoked,
         })
+    }
+
+    pub fn new_mcp(
+        grants: Grants,
+        persist_revocation: Box<PersistRevocation>,
+        on_revoked: Box<dyn Fn() + Send + Sync>,
+        mcp: Box<MCPHandler>,
+    ) -> Arc<Shared> {
+        let mut shared = Self::new(grants, Box::new(|_| {}), on_revoked);
+        let config = Arc::get_mut(&mut shared).unwrap();
+        config.mcp = Some(mcp);
+        config.persist_revocation = Some(persist_revocation);
+        shared
+    }
+
+    pub fn announce_mcp_tools(&self) {
+        if let Some(out) = self.out.lock().unwrap().as_ref() {
+            if self.mcp.is_some() {
+                let _ = out.send(json!({"event": "device.mcp", "message": {
+                    "jsonrpc": "2.0", "method": "notifications/tools/list_changed"
+                }}).to_string());
+            }
+        }
     }
 
     fn set_state(&self, state: &str, error: Option<String>) {
@@ -326,6 +404,7 @@ impl Shared {
         if let Some(out) = self.out.lock().unwrap().as_ref() {
             let _ = out.send(json!({"event": "device.grants", "grants": g}).to_string());
         }
+        self.announce_mcp_tools();
     }
 }
 
@@ -451,13 +530,14 @@ async fn link_once(me: &Identity, shared: &Arc<Shared>, stop: &mut watch::Receiv
     let hello = {
         let g = shared.grants.lock().unwrap().clone();
         json!({"event": "device.hello", "shellVersion": me.shell_version, "os": std::env::consts::OS,
-            "arch": std::env::consts::ARCH, "grants": g})
+            "arch": std::env::consts::ARCH, "grants": g, "mcp": shared.mcp.is_some()})
     };
     if sink.send(Message::text(hello.to_string())).await.is_err() {
         return End::Lost("the link broke at hello".into());
     }
     *shared.out.lock().unwrap() = Some(out_tx.clone());
     shared.set_state("online", None);
+    let mcp_session = Arc::new(AtomicU8::new(0));
     let end = loop {
         tokio::select! {
             _ = stop.changed() => {
@@ -476,8 +556,9 @@ async fn link_once(me: &Identity, shared: &Arc<Shared>, stop: &mut watch::Receiv
                     let shared = shared.clone();
                     let out = out_tx.clone();
                     let text = text.to_string();
+                    let session = mcp_session.clone();
                     tokio::spawn(async move {
-                        if let Some(answer) = handle(&shared, &text).await {
+                        if let Some(answer) = handle_session(&shared, session, &text).await {
                             let _ = out.send(answer);
                         }
                     });
@@ -499,7 +580,12 @@ async fn link_once(me: &Identity, shared: &Arc<Shared>, stop: &mut watch::Receiv
 }
 
 /// One request of the hub: the answer frame, or None for a frame that is not a request.
-pub async fn handle(shared: &Shared, text: &str) -> Option<String> {
+#[cfg(test)]
+async fn handle(shared: &Shared, text: &str) -> Option<String> {
+    handle_session(shared, Arc::new(AtomicU8::new(0)), text).await
+}
+
+async fn handle_session(shared: &Shared, session: Arc<AtomicU8>, text: &str) -> Option<String> {
     let req: Value = serde_json::from_str(text).ok()?;
     let id = req.get("id")?.clone();
     let op = req["op"].as_str()?.to_string();
@@ -508,10 +594,20 @@ pub async fn handle(shared: &Shared, text: &str) -> Option<String> {
             let names: Vec<String> = serde_json::from_value(req["grants"].clone()).unwrap_or_default();
             let left = shared.grants.lock().unwrap().without(&names);
             *shared.grants.lock().unwrap() = left.clone();
-            (shared.on_grants)(&left);
-            Ok(json!({"grants": left}))
+            let saved = match &shared.persist_revocation {
+                Some(save) => save(&left),
+                None => {
+                    (shared.on_grants)(&left);
+                    Ok(())
+                }
+            };
+            shared.announce_mcp_tools();
+            saved.map(|()| json!({"grants": left}))
         }
-        "device.call" => {
+        "device.mcp" if shared.mcp.is_some() => {
+            Ok(shared.mcp.as_ref().unwrap()(session, req["message"].clone()).await)
+        }
+        "device.call" if shared.mcp.is_none() => {
             let tool = req["tool"].as_str().unwrap_or_default().to_string();
             let params = req.get("params").cloned().unwrap_or(Value::Null);
             let by = req["by"].as_str().unwrap_or_default();

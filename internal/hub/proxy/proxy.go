@@ -827,6 +827,12 @@ func (s *Service) dropAssertion(h http.Header) {
 func runtimeCookie(g hubproto.SessionGrant) string { return g.CookieName + "=" + g.Token }
 
 func (s *Service) forward(w http.ResponseWriter, r *http.Request, u store.User, m store.Machine) {
+	// Older runtimes can still have this WebSocket route. Refuse it before contacting the machine.
+	runtimePath := strings.TrimPrefix(r.URL.Path, "/m/"+m.ID)
+	if strings.TrimPrefix(runtimePath, workspaceBase) == "/api/agent-browser/desktop" {
+		http.Error(w, "The desktop browser tunnel has been removed", http.StatusGone)
+		return
+	}
 	raw := w
 	staleKey, staleOn := staleList(r, u.ID, m.ID)
 	staleOn = staleOn && s.staleOn(r.Context(), u, m)

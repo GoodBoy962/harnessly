@@ -20,6 +20,7 @@ export interface IMoveChoice {
   agent: IMoveAgent;
   model: IMoveModel;
   withoutFiles: boolean;
+  withChanges?: boolean;
   opId: string;
 }
 
@@ -65,6 +66,7 @@ const SheetBody = ({ load, onMove, onClose, prefer = null }: Omit<IMoveSheetProp
   const [picked, setPicked] = useState<string | null>(prefer);
   const [agentPick, setAgentPick] = useState<{ machine: string; key: string; model: string } | null>(null);
   const [skipFiles, setSkipFiles] = useState(false);
+  const [carryChanges, setCarryChanges] = useState(false);
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   // One id for the whole life of the sheet: a second press is the same move, never a second session.
@@ -119,9 +121,12 @@ const SheetBody = ({ load, onMove, onClose, prefer = null }: Omit<IMoveSheetProp
   // A source that is off: the chat goes on from its last snapshot, the folder's loose changes stay there, and the
   // files may be missing on the target, which only the target finds out: the switch is offered, never required.
   const snapshot = source?.fromSnapshot === true;
-  const needsSkip = target !== null && (!target.filesOk || dirty);
-  const offerSkip = needsSkip || (snapshot && target !== null);
-  const withoutFiles = needsSkip && skipFiles;
+  const needsChanges = dirty || target?.needsBundle === true;
+  const offerChanges = target?.changesOk === true && needsChanges;
+  const withChanges = offerChanges && carryChanges && !skipFiles;
+  const needsSkip = target !== null && (!target.filesOk || (needsChanges && !withChanges));
+  const offerSkip = needsSkip || offerChanges || (snapshot && target !== null);
+  const withoutFiles = offerSkip && skipFiles;
   const canSend =
     state.k === 'ready' &&
     !blocked &&
@@ -136,7 +141,14 @@ const SheetBody = ({ load, onMove, onClose, prefer = null }: Omit<IMoveSheetProp
     setError(null);
     setSending(true);
     try {
-      await onMove({ target, agent, model, withoutFiles, opId: opId.current });
+      await onMove({
+        target,
+        agent,
+        model,
+        withoutFiles,
+        ...(withChanges ? { withChanges } : {}),
+        opId: opId.current,
+      });
       onClose();
     } catch (failure) {
       setError(failure instanceof Error && failure.message ? failure.message : t('next.moveVm.failed'));
@@ -189,6 +201,8 @@ const SheetBody = ({ load, onMove, onClose, prefer = null }: Omit<IMoveSheetProp
                   disabled={!x.ok || sending}
                   onClick={() => {
                     setError(null);
+                    setSkipFiles(false);
+                    setCarryChanges(false);
                     setPicked(x.machineId);
                   }}
                 >
@@ -222,6 +236,26 @@ const SheetBody = ({ load, onMove, onClose, prefer = null }: Omit<IMoveSheetProp
               }),
             )}
           </div>
+        )}
+        {offerChanges && (
+          <button
+            type="button"
+            role="switch"
+            aria-checked={withChanges}
+            className="hx-mv__skip"
+            data-on={withChanges || undefined}
+            disabled={sending}
+            onClick={() => {
+              setSkipFiles(false);
+              setCarryChanges(!withChanges);
+            }}
+          >
+            <span className="hx-mv__knob" aria-hidden="true" />
+            <span className="hx-mv__skiptxt">
+              <strong>{t('next.moveVm.withChanges')}</strong>
+              <span>{t('next.moveVm.changesHint')}</span>
+            </span>
+          </button>
         )}
         {offerSkip && (
           <button

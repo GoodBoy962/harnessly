@@ -573,6 +573,14 @@ func (c *conv) input(in agentstate.Input, now time.Time) {
 		}
 	}
 	c.effects(effects, before, now)
+	if c.rec.State.K == wire.StateStopped {
+		// The agent has exited: no one is left to read an answer. Every question or permission still open closes, also
+		// one the state did not name (a subagent's, one the state lost through a restart), or its card stays on the
+		// chat for good with a button that does nothing. A lost tmux (gone) may come back, and keeps them.
+		for id := range c.gates {
+			c.closeGate(id, wire.ClosedAgentGone, now)
+		}
+	}
 	if c.liftInterrupt(effects, now) {
 		c.pump(now)
 	}

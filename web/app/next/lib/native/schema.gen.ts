@@ -21,7 +21,7 @@ export interface NativeMethods {
   'app.locale': { params: { locale: string }; result: void };
   /** The shell's light or dark appearance, following the page's theme. */
   'app.theme': { params: { theme: 'light' | 'dark' | 'system' }; result: void };
-  /** Points the app at another server (the window navigates there); false for an address it does not take. */
+  /** Retired. Current shells and pages disable this capability. */
   'app.connect': { params: { url: string }; result: boolean };
   /** Asks the update feed for a newer shell; it downloads and installs on quit. Null when there is none or no feed. */
   'updates.check': { params: Record<string, never>; result: string | null };
@@ -39,8 +39,10 @@ export interface NativeMethods {
   'system.resources': { params: Record<string, never>; result: unknown };
   /** The real path on disk of a file dropped on or picked in the page. */
   'files.path': { params: { file: File }; result: string };
-  /** Opens a site of the pane's browser tab in a webview of the window, over the box the page keeps for it. */
+  /** Retired. Current shells and pages disable this capability. */
   'browser.pane.open': { params: { tab: string; url: string; script: string; bounds: { x: number; y: number; width: number; height: number } }; result: void };
+  /** Opens or shows a native pane tab for an HTTP(S) address. */
+  'browser.pane.open.v2': { params: { tab: string; url: string; bounds: { x: number; y: number; width: number; height: number } }; result: void };
   /** Moves or hides the pane's browser webview of a tab. */
   'browser.pane.bounds': { params: { tab: string; bounds: { x: number; y: number; width: number; height: number }; visible: boolean }; result: void };
   /** Navigates the pane's browser webview of a tab. */
@@ -49,15 +51,15 @@ export interface NativeMethods {
   'browser.pane.history': { params: { tab: string; step: number }; result: void };
   /** Closes the pane's browser webview of a tab. */
   'browser.pane.close': { params: { tab: string }; result: void };
-  /** Runs an agent's action inside the site of a tab and answers its result. */
+  /** Retired. Current shells and pages disable this capability. */
   'browser.pane.act': { params: { tab: string; message: unknown; timeoutMs: number }; result: unknown };
   /** Asks the system for notifications and answers the device's push token of Apple's service (iOS); null when the person refused or the system gave none. */
   'push.token': { params: Record<string, never>; result: { env: 'production' | 'sandbox'; token: string } | null };
-  /** The agent's browser on this computer (a Chromium the app downloads on first use): whether it can run here, is on, its state, this computer's id and name. The page that asks gets its events; a browser the person turned on starts here. */
+  /** Retired. Current shells and pages disable this capability. */
   'browser.helper.status': { params: Record<string, never>; result: { available: boolean; enabled: boolean; state: 'off' | 'downloading' | 'starting' | 'running' | 'failed'; downloaded: number; error?: string; device: string; computer: string } };
-  /** Turns the agent's browser on this computer on (downloading it the first time, starting it again after a crash) or off; answers its state. */
+  /** Retired. Current shells and pages disable this capability. */
   'browser.helper.enable': { params: { enabled: boolean }; result: { available: boolean; enabled: boolean; state: 'off' | 'downloading' | 'starting' | 'running' | 'failed'; downloaded: number; error?: string; device: string; computer: string } };
-  /** Sends one CDP message to the agent's browser on this computer. */
+  /** Retired. Current shells and pages disable this capability. */
   'browser.helper.send': { params: { message: string }; result: void };
   /** Starts pairing this computer with the hub of the page (macOS): a new key; the page sends what it answers to POST /api/me/devices and then calls hub.device.finish with the device's id. */
   'hub.device.begin': { params: Record<string, never>; result: { name: string; os: string; arch: string; publicKey: string } };
@@ -87,7 +89,7 @@ export interface NativeEvents {
   'browser.pane': Record<string, unknown>;
   /** A tap on a push notification of the app (iOS): the conversation it leads to; also the tap that launched the app. */
   'push.open': { tabId: string; workspaceId?: string; machine?: string; kind?: string };
-  /** The agent's browser on this computer: its new state, or CDP messages it sent. */
+  /** Retired. Current shells and pages disable this capability. */
   'browser.helper': { status?: Record<string, unknown>; messages?: string[] };
 }
 
@@ -113,6 +115,7 @@ export const NATIVE_METHODS: readonly NativeMethod[] = [
   'system.resources',
   'files.path',
   'browser.pane.open',
+  'browser.pane.open.v2',
   'browser.pane.bounds',
   'browser.pane.go',
   'browser.pane.history',

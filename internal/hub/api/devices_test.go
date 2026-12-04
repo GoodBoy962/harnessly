@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"strings"
 	"sync"
@@ -27,6 +28,7 @@ type shell struct {
 	id   string
 	priv ed25519.PrivateKey
 	pub  ed25519.PublicKey
+	mcp  bool
 
 	mu     sync.Mutex
 	grants hubproto.DeviceGrants
@@ -74,7 +76,7 @@ func (sh *shell) dial() int {
 	sh.conn = conn
 	g := sh.grants
 	sh.mu.Unlock()
-	sh.emit(map[string]any{"event": hubproto.EventDeviceHello, "shellVersion": "0.0.1-test", "os": "macos", "arch": "arm64", "grants": g})
+	sh.emit(map[string]any{"event": hubproto.EventDeviceHello, "shellVersion": "0.0.1-test", "os": "macos", "arch": "arm64", "grants": g, "mcp": sh.mcp})
 	go sh.run(conn)
 	return http.StatusSwitchingProtocols
 }
@@ -109,6 +111,27 @@ func (sh *shell) run(conn *websocket.Conn) {
 			_ = json.Unmarshal(data, &rv)
 			sh.grants = sh.grants.Without(rv.Grants)
 			frame["result"] = hubproto.DeviceGrantsEvent{Grants: sh.grants}
+		case hubproto.OpDeviceMCP:
+			var request hubproto.DeviceMCP
+			_ = json.Unmarshal(data, &request)
+			var result any
+			switch request.Message.Method {
+			case "initialize":
+				result = map[string]any{"protocolVersion": hubproto.DeviceMCPVersion, "capabilities": map[string]any{
+					"tools": map[string]bool{"listChanged": true},
+				}}
+			case "tools/list":
+				list := []map[string]string{{"name": "unknown_test_tool"}}
+				if sh.grants.Browser {
+					list = append(list, map[string]string{"name": "chrome_click"})
+				}
+				result = map[string]any{"tools": list}
+			case "tools/call":
+				result = map[string]any{"content": []map[string]string{{"type": "text", "text": "clicked"}}}
+			}
+			if request.Message.ID != "" {
+				frame["result"] = map[string]any{"jsonrpc": "2.0", "id": request.Message.ID, "result": result}
+			}
 		case hubproto.OpDeviceCall:
 			var c hubproto.DeviceCall
 			_ = json.Unmarshal(data, &c)
@@ -277,5 +300,60 @@ func TestDeviceRevokeDeliveredOnTheNextLink(t *testing.T) {
 	})
 	if r := devicesPost(s, m, hubproto.DevicesCallPath, hubproto.DevicesCall{Tool: "clipboard.read"}); r.Code != http.StatusForbidden {
 		t.Fatalf("clipboard after the revoke: %s", r)
+	}
+}
+
+func TestDeviceMCPNegotiatesToolsAndRevocation(t *testing.T) {
+	s := hubtest.New(t)
+	p := s.SignIn("owner@example.com")
+	switchOn(t, s, "owner@example.com")
+	space, _ := p.NewSpace("Acme")
+	m := p.Machine(space, nil)
+	sh := newShell(t, s)
+	sh.mcp = true
+	sh.grants.Browser = true
+	if r := sh.pair(p); r.Code != http.StatusCreated {
+		t.Fatalf("pair: %s", r)
+	}
+	if code := sh.dial(); code != http.StatusSwitchingProtocols {
+		t.Fatalf("dial: %d", code)
+	}
+	t.Cleanup(func() { _ = sh.conn.CloseNow() })
+	s.Eventually("browser capability after initialize and list", func() bool {
+		r := devicesPost(s, m, hubproto.DevicesListPath, hubproto.DevicesList{})
+		return r.Code == http.StatusOK && strings.Contains(string(r.Body), `"tools":["chrome_click"]`)
+	})
+	deadline := s.Clock.Now().Add(20 * time.Second).UnixMilli()
+	call := hubproto.DevicesCall{
+		Device: sh.id, Tool: "chrome_click", Params: json.RawMessage(`{"element":"e1"}`),
+		Conversation: "browser-chat", DeadlineUnixMS: deadline, IdempotencyKey: fmt.Sprintf("%d:click-1", deadline),
+	}
+	if r := devicesPost(s, m, hubproto.DevicesCallPath, call); r.Code != http.StatusOK || !strings.Contains(string(r.Body), "clicked") {
+		t.Fatalf("browser tool: %s", r)
+	}
+	sh.mu.Lock()
+	last := sh.calls[len(sh.calls)-1]["message"]
+	sh.mu.Unlock()
+	var request struct {
+		Params hubproto.DeviceMCPCall `json:"params"`
+	}
+	if err := json.Unmarshal(last, &request); err != nil || request.Params.Name != call.Tool ||
+		request.Params.Meta.IdempotencyKey != call.IdempotencyKey || request.Params.Meta.Conversation != call.Conversation ||
+		request.Params.Meta.DeadlineUnixMS != call.DeadlineUnixMS {
+		t.Fatalf("call envelope: %s, %v", last, err)
+	}
+	if r := p.Do("PATCH", "/api/me/devices/"+sh.id, devices.ChangeRequest{Revoke: []string{"browser"}}); r.Code != http.StatusOK {
+		t.Fatalf("revoke: %s", r)
+	}
+	sh.emit(map[string]any{"event": hubproto.EventDeviceMCP, "message": hubproto.DeviceMCPMessage{
+		JSONRPC: "2.0", Method: hubproto.DeviceMCPToolsChanged,
+	}})
+	s.Eventually("revocation refreshes the catalog", func() bool {
+		d, err := s.DB.S().DeviceByID(context.Background(), sh.id)
+		return err == nil && d.MCPTools == "[]"
+	})
+	if r := devicesPost(s, m, hubproto.DevicesCallPath, call); r.Code != http.StatusForbidden ||
+		!strings.Contains(string(r.Body), hubproto.DeviceNeedsPermission) {
+		t.Fatalf("browser tool after revoke: %s", r)
 	}
 }

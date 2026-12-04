@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+# Install the helper before signing the enclosing Harnessly app.
+set -euo pipefail
+
+src=$(cd "$(dirname "$0")" && pwd)
+app=$1
+case "$(uname -m)" in
+  arm64) target=aarch64-apple-darwin ;;
+  x86_64) target=x86_64-apple-darwin ;;
+  *) exit 2 ;;
+esac
+export MACOSX_DEPLOYMENT_TARGET=14.0
+export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$src/target}"
+cargo build --locked --release --target "$target" --manifest-path "$src/Cargo.toml"
+install -d "$app/Contents/MacOS" "$app/Contents/Library/LaunchAgents"
+install -m 644 "$src/ru.harnessly.desktop.agent.plist" "$app/Contents/Library/LaunchAgents/"
+binary="$app/Contents/MacOS/Harnessly Agent"
+swiftc -target "$(uname -m)-apple-macosx14.0" -swift-version 5 -parse-as-library -O -import-objc-header "$src/Agent-Bridging-Header.h" \
+  "$src/Agent.swift" "$src/AgentMenu.swift" "$src/ComputerUse.swift" "$src/ScreenShield.swift" \
+  "$CARGO_TARGET_DIR/$target/release/libharnessly_agent.a" \
+  -framework AppKit -framework Security -framework CoreGraphics -framework SystemConfiguration \
+  -framework ApplicationServices -framework Carbon -framework IOKit -framework ScreenCaptureKit \
+  -o "$binary"
+codesign --force --options runtime --identifier ru.harnessly.desktop.agent \
+  --sign "${APPLE_SIGNING_IDENTITY:--}" "$binary"

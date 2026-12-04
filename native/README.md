@@ -13,26 +13,21 @@ It is the only desktop shell: the Electron app that came before it is gone, and 
 - **Which server**: `HARNESSLY_DESKTOP_URL` if set; else the saved remote server; else a local runtime that answers on
   `HARNESSLY_DESKTOP_PORT` (default 8022), started from `HARNESSLY_RUNTIME_BIN` when none runs; else a connect page
   with the recent servers. «Switch Server…» (⇧⌘K on macOS) brings the connect page back.
-- **Links**: every http(s) page stays in the window (sign-in through an identity provider works); `mailto:` and the like
-  open in the system; a page's `window.open` and `target=_blank` open in the default browser.
+- **Links**: every http(s) page stays in the window (sign-in through an identity provider works). The system handles
+  `http:`, `https:` and `mailto:` links from `external.open` and popups.
 - **Bridge** (`src/bridge.js`, `window.harnessly` of the top frame): the contract of
   [`bridge/schema.json`](bridge/schema.json). `ready()` answers the protocol, the shell (kind, version, os,
   arch) and the methods and events it has; `has(name)` tells whether one is here; `call(method, params)` runs one:
   `external.open`, `files.path` (the path of a file dragged in from Finder or Explorer; on macOS read from the drag
   pasteboard), `system.resources` (CPU and memory of the app and its web views), `notify.show` (only while no window of
-  the app is focused), `window.new`, `window.close` (⌘W), `dock.badge`, `app.locale`, `app.theme`, `app.connect`,
+  the app is focused), `window.new`, `window.close` (⌘W), `dock.badge`, `app.locale`, `app.theme`,
   `updates.check`, `browser.pane.*` (sites of the right pane's browser tab in a web view of the window); `on(event, cb)`
-  follows `notify.action` (a click brings back the window that showed it) and `browser.pane`. Only pages of the server
-  the app opened may call it. HRN-1899 added `notify.show.v2` (with the chat or page the notification is about: a click
+  follows `notify.action` (a click brings back the window that showed it) and `browser.pane`. App commands check
+  the currently connected server. Switching servers uses the bundled connect page. HRN-1899 added `notify.show.v2` (with the chat or page the notification is about: a click
   brings the window back and the page gets `notify.open` with them, so it opens that chat), `updates.install`,
   `tray.status`, `device.token.set|get|clear` and the events `chat.open` and `quick.prompt`.
-- **The agent's browser on this computer** (`src/browser_helper.rs`): off until the person turns it on in
-  Settings → Browser. Then the shell downloads Chrome for Testing once (pinned version and sha256, the same as the
-  runtime's) into `browser/<version>` next to the config, and runs it headless as its own process with
-  `--remote-debugging-pipe`; a crash only stops that process. `browser.helper.*` and the `browser.helper` event carry
-  its CDP to the page, which relays it to `/api/agent-browser/desktop` of the chosen machine: there it is the attached
-  profile «Browser on <computer>», and the agent's `chrome_*` tools drive it. Without it turned on, nothing is
-  downloaded and no process starts.
+- **Browser pane**: `browser.pane.open.v2` accepts a tab, web address and bounds. The pane supports navigation, history
+  and resizing. Agent-controlled browsing uses the runtime's browser.
 - **Menu bar (tray)**: an icon with how many chats work and how many wait for the person (on macOS the number waiting
   stands beside it), up to 8 chats to open (`tray.status` from the page; a pick reaches it as `chat.open`), «Open»,
   «Quick Prompt…», «Check for Updates» or «Restart to Update», «Quit».

@@ -498,10 +498,10 @@ func build(cfg gate.Config) (*runtimeGate, error) {
 	// they are closed now.
 	go agentBrowser.Sweep(context.Background())
 	browserAccess.Manager = agentBrowser
-	d.BrowserTools = &browsertools.Service{Manager: agentBrowser, Access: browserAccess}
+	d.BrowserTools = &browsertools.Service{Manager: agentBrowser, Access: browserAccess, Desktop: desktopDevice(d.DataDir)}
 	configureBrowserSecrets(d, ref.c)
 	f.Add(agentBrowserLoginRoutes(d, browserAccess)...)
-	f.Add(agentBrowserDesktopRoutes(d, browserAccess)...)
+	f.Add(retiredAgentBrowserDesktopRoute())
 	ref.c.v2d = &d
 	d.RefreshMachine = func() {
 		if v := ref.c.v2.Load(); v != nil && v.machine != nil {

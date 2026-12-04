@@ -1094,6 +1094,13 @@ func (s *Service) guestComments(w http.ResponseWriter, r *http.Request, g guestR
 		return err
 	}
 	guestJSON(w, http.StatusCreated, made)
+	author := ""
+	if s.who != nil {
+		if u, ok := s.who(r); ok {
+			author = normEmail(u.Email)
+		}
+	}
+	s.ringGuestComment(g.m, g.l, made, author)
 	return nil
 }
 

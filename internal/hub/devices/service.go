@@ -132,7 +132,7 @@ func (s *Service) view(dev store.Device) View {
 	var pending []string
 	_ = json.Unmarshal([]byte(dev.RevokedGrants), &pending)
 	return View{ID: dev.ID, Name: dev.Name, OS: dev.OS, Arch: dev.Arch, ShellVersion: dev.ShellVersion,
-		Online: s.d.Reg.Get(dev.ID) != nil, Grants: g, Rights: g.Names(), Tools: g.Tools(), Pending: pending,
+		Online: s.d.Reg.Get(dev.ID) != nil, Grants: g, Rights: g.Names(), Tools: effectiveTools(dev, g), Pending: pending,
 		CreatedAt: httpx.Time(dev.CreatedAt), LastSeen: httpx.Time(dev.LastSeenAt)}
 }
 
@@ -342,6 +342,17 @@ func (s *Service) event(l *link.Link, dev store.Device, ev link.Event) {
 			fresh.Grants = jsonOf(h.Grants.Clean())
 			safego.Go("device revoke", func() { s.deliverRevoke(context.Background(), l, fresh) })
 		}
+		if h.MCP {
+			s.initializeMCP(l, dev)
+		} else if err := s.d.DB.S().UpdateDeviceMCPTools(ctx, dev.ID, ""); err != nil {
+			s.d.Log.Warn("device MCP tools not cleared", "device", dev.ID, "err", err)
+		}
+	case hubproto.EventDeviceMCP:
+		var frame hubproto.DeviceMCP
+		if json.Unmarshal(ev.Raw, &frame) == nil && frame.Message.JSONRPC == "2.0" &&
+			frame.Message.ID == "" && frame.Message.Method == hubproto.DeviceMCPToolsChanged {
+			s.refreshMCPTools(l, dev)
+		}
 	case hubproto.EventDeviceGrants:
 		var g hubproto.DeviceGrantsEvent
 		if json.Unmarshal(ev.Raw, &g) != nil {
@@ -386,7 +397,7 @@ func (s *Service) agentList(w http.ResponseWriter, r *http.Request) error {
 	for _, d := range ds {
 		g := Effective(d)
 		out.Devices = append(out.Devices, hubproto.DeviceInfo{ID: d.ID, Name: d.Name, OS: d.OS, Arch: d.Arch,
-			Online: s.d.Reg.Get(d.ID) != nil, Grants: g, Tools: g.Tools(), LastSeen: d.LastSeenAt.Unix()})
+			Online: s.d.Reg.Get(d.ID) != nil, Grants: g, Tools: effectiveTools(d, g), LastSeen: d.LastSeenAt.Unix()})
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	httpx.WriteJSON(w, http.StatusOK, out)
@@ -436,8 +447,12 @@ func (s *Service) agentCall(w http.ResponseWriter, r *http.Request) error {
 	if err := json.NewDecoder(io.LimitReader(r.Body, maxBody)).Decode(&in); err != nil {
 		return httpx.Invalid("call", "Не вызов инструмента")
 	}
-	grant, known := hubproto.DeviceTools[in.Tool]
-	if !known {
+	grant := hubproto.DeviceTools[in.Tool]
+	mcpGrant := hubproto.DeviceMCPGrant(in.Tool)
+	if mcpGrant != "" {
+		grant = mcpGrant
+	}
+	if grant == "" {
 		return errUnknownTool
 	}
 	if s.d.Limiter != nil {
@@ -453,14 +468,27 @@ func (s *Service) agentCall(w http.ResponseWriter, r *http.Request) error {
 	if !ok {
 		return errNoDevice
 	}
-	if !Effective(dev).Has(grant) {
+	grants := Effective(dev)
+	if mcpGrant != "" && !allowedMCPTool(grants, in.Tool) {
+		return httpx.New(http.StatusForbidden, hubproto.DeviceNeedsPermission, "This device has not granted the requested access")
+	}
+	if mcpGrant == "" && !grants.Has(grant) {
 		return errNoGrant
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), callTimeout)
 	defer cancel()
 	l := s.d.Reg.Get(dev.ID)
 	if l == nil {
+		if mcpGrant != "" {
+			return httpx.New(http.StatusServiceUnavailable, hubproto.DeviceUIUnavailable, "The device is offline")
+		}
 		return errOffline
+	}
+	if mcpGrant != "" {
+		return s.callMCP(w, r, dev, l, in)
+	}
+	if dev.MCPTools != "" {
+		return errUnknownTool
 	}
 	raw, err := l.Call(ctx, hubproto.OpDeviceCall, hubproto.DeviceCall{Tool: in.Tool, Params: in.Params, By: m.Name})
 	s.d.Log.Info("device tool", "device", dev.ID, "machine", m.ID, "tool", in.Tool, "err", err)

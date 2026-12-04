@@ -65,6 +65,25 @@ describe('connectNative', () => {
     expect(cb).not.toHaveBeenCalled();
   });
 
+  it('keeps the retired browser controls off even when an older shell advertises them', async () => {
+    const raw = bridge({ methods: [...NATIVE_METHODS], events: ['browser.helper', 'browser.pane'] });
+    const native = await connectNative(raw);
+    expect(native?.has('app.connect')).toBe(false);
+    expect(native?.has('browser.helper.status')).toBe(false);
+    expect(native?.has('browser.helper.enable')).toBe(false);
+    await expect(native?.call('browser.helper.send', { message: '{}' })).rejects.toThrow(
+      'browser.helper.send',
+    );
+    await expect(
+      native?.call('browser.pane.act', { tab: 'pane', message: {}, timeoutMs: 1 }),
+    ).rejects.toThrow('browser.pane.act');
+    expect(native?.has('browser.pane.open')).toBe(false);
+    expect(native?.has('browser.pane.open.v2')).toBe(true);
+    native?.on('browser.helper', vi.fn());
+    expect(raw.on).not.toHaveBeenCalled();
+    expect(raw.call).not.toHaveBeenCalled();
+  });
+
   it('follows an event the shell sends', async () => {
     const cb = vi.fn();
     (await connectNative(bridge()))?.on('notify.action', cb);

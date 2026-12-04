@@ -49,6 +49,8 @@ describe('routes', () => {
 
   it('reads the routines screen, one routine open and its run unfolded', () => {
     expect(parseRoute('/routines')).toEqual({ kind: ROUTE.routines });
+    expect(parseRoute('/dot')).toEqual({ kind: ROUTE.dot });
+    expect(routePath({ kind: ROUTE.dot })).toBe('/dot');
     expect(parseRoute('/routines/r1abc')).toEqual({ kind: ROUTE.routines, id: 'r1abc' });
     expect(parseRoute('/routines/r1abc?run=x9')).toEqual({ kind: ROUTE.routines, id: 'r1abc', run: 'x9' });
     expect(routePath({ kind: ROUTE.routines, id: 'r1abc', run: 'x9' })).toBe('/routines/r1abc?run=x9');

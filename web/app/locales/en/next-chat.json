@@ -17,6 +17,7 @@
   "next.ask.ownHint": "Your own answer — type it in the field below",
   "next.ask.retry": "Retry",
   "next.ask.send": "Send answers",
+  "next.ask.sendToChat": "Send to chat",
   "next.ask.slow": "The agent takes longer than usual to accept the answer…",
   "next.ask.stepOf": "{n} of {total}",
   "next.ask.unfold": "Unfold the question",

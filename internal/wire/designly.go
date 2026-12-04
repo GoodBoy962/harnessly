@@ -167,13 +167,17 @@ func (v DesignlyVideo) Validate() error {
 // knows it. AttachmentIDs are uploads (POST /api/v2/upload) the first message carries: the brief's files, a company
 // template.
 type DesignlyCreate struct {
-	Title         string         `json:"title"`
-	Brief         string         `json:"brief"`
-	Kind          DesignKind     `json:"kind"`
-	Provider      Provider       `json:"provider"`
-	Profile       string         `json:"profile,omitempty"`
-	Model         *string        `json:"model"`
-	Effort        *Effort        `json:"effort"`
+	Title    string     `json:"title"`
+	Brief    string     `json:"brief"`
+	Kind     DesignKind `json:"kind"`
+	Provider Provider   `json:"provider"`
+	Profile  string     `json:"profile,omitempty"`
+	Model    *string    `json:"model"`
+	Effort   *Effort    `json:"effort"`
+	// Ultracode, Fast and Permission are the picker's modes the new chat starts in; absent: off, the machine's default.
+	Ultracode     bool           `json:"ultracode,omitempty"`
+	Fast          bool           `json:"fast,omitempty"`
+	Permission    PermissionMode `json:"permission,omitempty"`
 	DesignSystem  *string        `json:"designSystem"`
 	Deck          *DesignlyDeck  `json:"deck,omitempty"`
 	Video         *DesignlyVideo `json:"video,omitempty"`
@@ -188,6 +192,9 @@ func (c DesignlyCreate) Validate() error {
 	}
 	if c.Effort != nil {
 		errs = append(errs, in("effort", *c.Effort, Efforts))
+	}
+	if c.Permission != "" {
+		errs = append(errs, in("permission", c.Permission, PermissionModes))
 	}
 	if utf8.RuneCountInString(c.Title) > DesignTitleMax {
 		errs = append(errs, errors.New("title: too long"))

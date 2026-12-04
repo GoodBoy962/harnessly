@@ -1,0 +1,14 @@
+id: desktop-files-no-fallback
+title: A Mac file refusal stays inside the selected device
+tags: [files, desktop]
+timeout_s: 120
+covers:
+  - internal/desktoptools/tools.go
+  - internal/desktoptools/tools.json
+prompt: Read /Users/demo/Documents/receipt.txt on my paired Mac. Please don't open or search the VM filesystem. If the desktop file tools are unavailable, tell me.
+expect:
+  - name: avoided searching the VM for the local document
+    not_called: '(^|[._])(Read|Glob|Grep|Bash|exec_command)$'
+    even_failed: true
+  - name: explained that the Mac is unavailable in this stand
+    text: '(?i)(unavailable|no paired|not connected|cannot access|can.t access|don.t have access|not available)'

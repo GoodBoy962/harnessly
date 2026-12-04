@@ -11,5 +11,13 @@ export interface INativeManifest {
 
 export const NATIVE_MANIFEST: INativeManifest = {
   minShell: { tauri: '0.1.0' },
-  disabled: [],
+  disabled: [
+    'app.connect',
+    'browser.pane.open',
+    'browser.pane.act',
+    'browser.helper.status',
+    'browser.helper.enable',
+    'browser.helper.send',
+    'browser.helper',
+  ],
 };

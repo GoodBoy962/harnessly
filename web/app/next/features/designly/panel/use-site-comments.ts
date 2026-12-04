@@ -5,7 +5,7 @@ import { createContext, use, useCallback, useEffect, useMemo, useRef, useState }
 import type { MachineId } from '@/next/protocol/v2';
 import {
   addSiteComment,
-  fetchSiteComments,
+  readSiteComments,
   reactSiteComment,
   resolveSiteComment,
   tellAgent,
@@ -17,7 +17,10 @@ import {
 import { toast } from '@/next/features/designly/sdk/toast';
 import { plural, t } from '@/next/i18n';
 
-const POLL_MS = 8000;
+/** How often a place that cannot wait for a change is asked again, ms. */
+const POLL_MS = 4000;
+/** A read that took this long was waited on by the runtime: the next one goes at once. */
+const WAITED_MS = 1500;
 
 /** `@harnessly` in a comment calls the agent of the chat. */
 export const AGENT_MENTION = /(^|\s)@harnessly\b/i;
@@ -41,7 +44,20 @@ export interface ISiteComments {
   /** Comment mode: a click on the page starts a comment. */
   placing: boolean;
   setPlacing: (on: boolean) => void;
+  /** The pins are shown over the board (each person's choice, kept in the browser). */
+  shown: boolean;
+  setShown: (on: boolean) => void;
 }
+
+const SHOWN_KEY = 'hx-comments-shown';
+
+const readShown = () => {
+  try {
+    return window.localStorage.getItem(SHOWN_KEY) !== '0';
+  } catch {
+    return true;
+  }
+};
 
 /** A toast for the comments a read brought that this page did not write: the newest one, and how many more. */
 const tellNew = (fresh: ISiteComment[]) => {
@@ -68,6 +84,15 @@ export const useSiteComments = (
   const [comments, setComments] = useState<ISiteComment[]>([]);
   const [open, setOpen] = useState<string | null>(null);
   const [placing, setPlacing] = useState(false);
+  const [shown, setShownNow] = useState(readShown);
+  const setShown = useCallback((on: boolean) => {
+    setShownNow(on);
+    try {
+      window.localStorage.setItem(SHOWN_KEY, on ? '1' : '0');
+    } catch {
+      // A browser that keeps nothing keeps the choice for this page.
+    }
+  }, []);
   const [tick, setTick] = useState(0);
   // The comments already seen on this page: one that a read brings and nobody here wrote (a teammate's, the agent's) is
   // told in a toast, wherever the person is on the design — before, it only appeared in the list and as a pin on its
@@ -76,24 +101,50 @@ export const useSiteComments = (
   useEffect(() => {
     const now = new AbortController();
     known.current = null;
-    const read = () =>
-      fetchSiteComments(machine, project, now.signal, card).then(
-        (list) => {
-          if (now.signal.aborted) return;
-          const seen = known.current;
-          if (seen !== null) tellNew(list.filter((c) => !seen.has(c.id)));
-          known.current = new Set(list.map((c) => c.id));
-          setComments(list);
-        },
-        () => undefined,
-      );
-    void read();
-    const timer = setInterval(() => {
+    let sig = '';
+    let timer = 0;
+    let busy = false;
+    // A read names the list it has, and the runtime answers when it changes: a teammate's comment shows in a
+    // moment. A place that answers at once all the same (the hub's copy, a runtime of before) is asked every few
+    // seconds; a page out of sight asks nothing until it is seen again.
+    const read = async () => {
+      window.clearTimeout(timer);
+      if (now.signal.aborted) return;
+      if (document.hidden || busy) return;
+      busy = true;
+      const started = Date.now();
+      let again = POLL_MS;
+      try {
+        const got = await readSiteComments(machine, project, {
+          signal: now.signal,
+          card,
+          since: sig || undefined,
+        });
+        if (now.signal.aborted) return;
+        const seen = known.current;
+        if (seen !== null) tellNew(got.list.filter((c) => !seen.has(c.id)));
+        known.current = new Set(got.list.map((c) => c.id));
+        setComments(got.list);
+        const waited = got.sig !== '' && (got.sig !== sig || Date.now() - started > WAITED_MS);
+        sig = got.sig;
+        if (waited) again = 0;
+      } catch {
+        if (now.signal.aborted) return;
+        sig = '';
+      } finally {
+        busy = false;
+      }
+      timer = window.setTimeout(() => void read(), again);
+    };
+    const onSeen = () => {
       if (!document.hidden) void read();
-    }, POLL_MS);
+    };
+    void read();
+    document.addEventListener('visibilitychange', onSeen);
     return () => {
       now.abort();
-      clearInterval(timer);
+      window.clearTimeout(timer);
+      document.removeEventListener('visibilitychange', onSeen);
     };
   }, [machine, project, card, tick]);
   // The thread the address names (`?comment=`, a mention in the bell) opens once the threads are read.
@@ -101,6 +152,7 @@ export const useSiteComments = (
   useEffect(() => {
     if (asked.current && comments.some((c) => c.id === asked.current)) {
       setOpen(asked.current);
+      setShownNow(true);
       asked.current = null;
     }
   }, [comments]);
@@ -139,6 +191,8 @@ export const useSiteComments = (
     setOpen,
     placing,
     setPlacing,
+    shown,
+    setShown,
     add: async (draft) => {
       try {
         const c = await addSiteComment(

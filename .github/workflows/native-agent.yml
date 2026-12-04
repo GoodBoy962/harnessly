@@ -1,0 +1,49 @@
+name: native-agent
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, "ci/**"]
+    paths:
+      - "native/agent/**"
+      - "native/src/device_link.rs"
+      - "native/bridge/*"
+      - "internal/agentbrowser/tools/tools.json"
+      - "internal/desktoptools/tools.json"
+      - "tools/native-agent-xpc.mjs"
+      - ".github/workflows/native-agent.yml"
+  pull_request:
+    paths:
+      - "native/agent/**"
+      - "native/src/device_link.rs"
+      - "native/bridge/*"
+      - "internal/agentbrowser/tools/tools.json"
+      - "internal/desktoptools/tools.json"
+      - "tools/native-agent-xpc.mjs"
+      - ".github/workflows/native-agent.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: native-agent-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Validate bindings and test the device protocol
+        run: |
+          node tools/native-agent-xpc.mjs
+          cargo test --locked --manifest-path native/agent/Cargo.toml
+      - name: Build and verify the bundled login agent
+        run: |
+          set -euo pipefail
+          app="$RUNNER_TEMP/Harnessly.app"
+          native/agent/build-macos.sh "$app"
+          agent="$app/Contents/MacOS/Harnessly Agent"
+          plutil -lint "$app/Contents/Library/LaunchAgents/ru.harnessly.desktop.agent.plist"
+          codesign --verify --strict "$agent"
+          [ "$("$agent" --version)" = "Harnessly Agent XPC 1" ]

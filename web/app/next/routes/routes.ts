@@ -26,6 +26,7 @@ export const ROUTE = {
   help: 'help',
   learn: 'learn',
   assistant: 'assistant',
+  dot: 'dot',
   settings: 'settings',
   chatgpt: 'chatgpt',
 } as const;
@@ -141,6 +142,8 @@ export type TRoute =
   | { kind: typeof ROUTE.learn }
   /** The voice assistant's pinned talk: `/assistant`. */
   | { kind: typeof ROUTE.assistant }
+  /** Proactive agent «Dot» in the hub: `/dot`. */
+  | { kind: typeof ROUTE.dot }
   /**
    * `connect`: Connections opens with this address already found, to sign in to it (`?connect=`). `item`: the page of one
    * service in Connections, `/settings/connections/:item` — a catalog id or the id of a server the person has.
@@ -173,6 +176,7 @@ const APP_RE = /^\/apps\/([a-z0-9][a-z0-9-]{0,39}\.[a-z0-9][a-z0-9-]{0,39})\/?$/
 const HELP_RE = /^\/help(?:\/([a-z0-9][a-z0-9-]{0,62})(?:\/([a-z0-9][a-z0-9-]{0,62}))?)?\/?$/;
 const LEARN_RE = /^\/learn\/?$/;
 const ASSISTANT_RE = /^\/assistant\/?$/;
+const DOT_RE = /^\/dot\/?$/;
 const SETTINGS_RE = /^\/settings(?:\/([a-z]+)(?:\/([A-Za-z0-9][A-Za-z0-9._-]{0,79}))?)?\/?$/;
 
 /** One parameter of an address's query, when it names one. */
@@ -244,6 +248,7 @@ export const parseRoute = (path: string): TRoute => {
   }
   if (LEARN_RE.test(pathname)) return { kind: ROUTE.learn };
   if (ASSISTANT_RE.test(pathname)) return { kind: ROUTE.assistant };
+  if (DOT_RE.test(pathname)) return { kind: ROUTE.dot };
   const gpt = CHATGPT_RE.exec(pathname);
   if (gpt?.[1]) {
     const machine = queryParam(path, 'm');
@@ -403,6 +408,8 @@ export const routePath = (route: TRoute): string => {
       return '/learn';
     case ROUTE.assistant:
       return '/assistant';
+    case ROUTE.dot:
+      return '/dot';
     case ROUTE.chatgpt:
       return route.machine
         ? `/chatgpt/${route.id}?${new URLSearchParams({ m: route.machine })}`

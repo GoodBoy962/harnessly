@@ -833,6 +833,10 @@ export interface DesignlyCreate {
   profile?: string;
   model: string | null;
   effort: Effort | null;
+  /** The picker's modes the new chat starts in; sent only when on or chosen (an older runtime refuses the fields). */
+  ultracode?: boolean;
+  fast?: boolean;
+  permission?: PermissionMode;
   designSystem: string | null;
   /** Only for the kind `slides`; an older runtime refuses the field, so it is sent only for a deck. */
   deck?: DesignlyDeck;

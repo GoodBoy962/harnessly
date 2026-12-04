@@ -53,6 +53,10 @@ func devicesRoutes(d deps) []gate.Route {
 					peerJSON(w, http.StatusBadRequest, map[string]string{"error": "Вызов — JSON {device, tool, params}"})
 					return
 				}
+				if hubproto.DeviceMCPGrant(call.Tool) != "" {
+					peerJSON(w, http.StatusBadRequest, map[string]string{"error": "Use the conversation's desktop MCP tools with a device ID"})
+					return
+				}
 				body = call
 			}
 			status, raw, err := agent.CallLocal(nil, d.DataDir, os.Getenv("RUNTIME_AGENT_TOKEN_HEADER"), route, body, devicesCallTimeout)

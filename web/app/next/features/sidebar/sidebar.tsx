@@ -252,6 +252,8 @@ export interface ISidebarProps {
   onNewChat: () => void;
   /** The pinned row «Ассистент» at the top of the menu; absent, no row. */
   assistant?: { current: boolean; onOpen: () => void };
+  /** «Дот», the proactive agent's stream, pinned first in the nav while the hub switch is on. */
+  dot?: { current: boolean; onOpen: () => void };
   onSearch: () => void;
   onDesignly?: () => void;
   onNotifications: (anchor: HTMLElement) => void;
@@ -327,20 +329,26 @@ export interface ISidebarDesigns {
   onOpen: (id: string) => void;
 }
 
-/** The pinned row «Ассистент»: the voice assistant's talk; a dot while a call is on. */
-export const AssistantRow = ({ current, onOpen }: { current: boolean; onOpen: () => void }) => {
+/** The row «Ассистент»: the voice assistant's talk, in the menu under «Sinopia Studio»; a dot while a call is on. */
+export const AssistantRow = ({
+  current,
+  onOpen,
+  index = 0,
+}: {
+  current: boolean;
+  onOpen: () => void;
+  index?: number;
+}) => {
   const live = useAssistantLive();
   return (
-    <nav className="hx-nav hx-nav--assistant" aria-label={t('next.assistant.title')}>
-      <NavItem
-        icon="mic"
-        label={t('next.assistant.title')}
-        current={current}
-        dot={live}
-        index={0}
-        onClick={onOpen}
-      />
-    </nav>
+    <NavItem
+      icon="mic"
+      label={t('next.assistant.title')}
+      current={current}
+      dot={live}
+      index={index}
+      onClick={onOpen}
+    />
   );
 };
 
@@ -779,6 +787,7 @@ const Sidebar = ({
   onOpen,
   onNewChat,
   assistant,
+  dot,
   onSearch,
   onDesignly,
   apps = null,
@@ -833,6 +842,104 @@ const Sidebar = ({
     return navLayout(nav, items, ids);
   }, [nav, apps, onDesignly]);
   // The menu by hand: a main button among the others, an app between «Приложения» and the main buttons.
+  const visibleTop = layout.top.filter((key) => !layout.hidden.has(key));
+  const assistantAfter =
+    visibleTop.includes(NAV_ITEM.designly) && onDesignly
+      ? NAV_ITEM.designly
+      : visibleTop.includes(NAV_ITEM.search)
+        ? NAV_ITEM.search
+        : visibleTop[0];
+  const navRow = (key: string, index: number) => {
+    if (key === NAV_ITEM.newChat)
+      return (
+        <NavItem
+          key={key}
+          dragKey={key}
+          icon="square-pen"
+          label={t('next.sidebar.newChat')}
+          current={false}
+          index={index}
+          onClick={onNewChat}
+        />
+      );
+    if (key === NAV_ITEM.search)
+      return (
+        <NavItem
+          key={key}
+          dragKey={key}
+          icon="search"
+          label={t('next.sidebar.search')}
+          current={searchOpen}
+          index={index}
+          onClick={onSearch}
+        />
+      );
+    if (key === NAV_ITEM.designly && onDesignly)
+      return (
+        <NavItem
+          key={key}
+          dragKey={key}
+          icon="palette"
+          label={t('next.sidebar.designly')}
+          warm="designly"
+          current={view === SIDEBAR_VIEW.designly && !designs?.current}
+          index={index}
+          onClick={onDesignly}
+          expanded={designs !== null && designs.rows.length > 0 && !designsFolded}
+          list
+          onFold={designs !== null && designs.rows.length > 0 ? foldDesigns : undefined}
+        >
+          {designs !== null && designs.rows.length > 0 && (
+            <DesignRows designs={designs} all={allDesigns} onAll={() => setAllDesigns(true)} />
+          )}
+        </NavItem>
+      );
+    if (key === NAV_ITEM.apps && apps)
+      return (
+        <NavItem
+          key={key}
+          dragKey={key}
+          icon="layout-grid"
+          label={t('next.sidebar.apps')}
+          current={apps.allCurrent}
+          index={index}
+          onClick={apps.onAll}
+          expanded={appRowCount > 0 && !appsFolded}
+          list
+          onFold={appRowCount > 0 ? foldApps : undefined}
+        >
+          {appRowCount > 0 && <AppRows apps={apps} ids={appIds} named={namedApps} />}
+        </NavItem>
+      );
+    const id = appOfKey(key);
+    if (id === null || !apps) return null;
+    const own = apps.builtins?.find((b) => b.id === id);
+    if (own)
+      return (
+        <NavItem
+          key={key}
+          dragKey={key}
+          icon={own.icon}
+          label={own.name}
+          current={own.current}
+          index={index}
+          onClick={own.onOpen}
+        />
+      );
+    const row = apps.rows.find((r) => r.id === id);
+    if (!row) return null;
+    return (
+      <NavItem
+        key={key}
+        dragKey={key}
+        icon={row.icon || 'layout-grid'}
+        label={row.name}
+        current={row.id === apps.current}
+        index={index}
+        onClick={() => apps.onOpen(row.id, row.chat)}
+      />
+    );
+  };
   const navRef = useRef<HTMLElement>(null);
   useDrag<TNavDrag, TNavDrag, INavLayout>({
     listRef: navRef,
@@ -1302,100 +1409,20 @@ const Sidebar = ({
         </button>
       </div>
 
-      {assistant && <AssistantRow current={assistant.current} onOpen={assistant.onOpen} />}
-
       <nav ref={navRef} className="hx-nav" aria-label={t('next.sidebar.actions')}>
+        {dot && <NavItem icon="sparkles" label="Дот" current={dot.current} index={0} onClick={dot.onOpen} />}
         {layout.top
           .filter((key) => !layout.hidden.has(key))
           .map((key, index) => {
-            if (key === NAV_ITEM.newChat)
-              return (
-                <NavItem
-                  key={key}
-                  dragKey={key}
-                  icon="square-pen"
-                  label={t('next.sidebar.newChat')}
-                  current={false}
-                  index={index}
-                  onClick={onNewChat}
-                />
-              );
-            if (key === NAV_ITEM.search)
-              return (
-                <NavItem
-                  key={key}
-                  dragKey={key}
-                  icon="search"
-                  label={t('next.sidebar.search')}
-                  current={searchOpen}
-                  index={index}
-                  onClick={onSearch}
-                />
-              );
-            if (key === NAV_ITEM.designly && onDesignly)
-              return (
-                <NavItem
-                  key={key}
-                  dragKey={key}
-                  icon="palette"
-                  label={t('next.sidebar.designly')}
-                  warm="designly"
-                  current={view === SIDEBAR_VIEW.designly && !designs?.current}
-                  index={index}
-                  onClick={onDesignly}
-                  expanded={designs !== null && designs.rows.length > 0 && !designsFolded}
-                  list
-                  onFold={designs !== null && designs.rows.length > 0 ? foldDesigns : undefined}
-                >
-                  {designs !== null && designs.rows.length > 0 && (
-                    <DesignRows designs={designs} all={allDesigns} onAll={() => setAllDesigns(true)} />
-                  )}
-                </NavItem>
-              );
-            if (key === NAV_ITEM.apps && apps)
-              return (
-                <NavItem
-                  key={key}
-                  dragKey={key}
-                  icon="layout-grid"
-                  label={t('next.sidebar.apps')}
-                  current={apps.allCurrent}
-                  index={index}
-                  onClick={apps.onAll}
-                  expanded={appRowCount > 0 && !appsFolded}
-                  list
-                  onFold={appRowCount > 0 ? foldApps : undefined}
-                >
-                  {appRowCount > 0 && <AppRows apps={apps} ids={appIds} named={namedApps} />}
-                </NavItem>
-              );
-            const id = appOfKey(key);
-            if (id === null || !apps) return null;
-            const own = apps.builtins?.find((b) => b.id === id);
-            if (own)
-              return (
-                <NavItem
-                  key={key}
-                  dragKey={key}
-                  icon={own.icon}
-                  label={own.name}
-                  current={own.current}
-                  index={index}
-                  onClick={own.onOpen}
-                />
-              );
-            const row = apps.rows.find((r) => r.id === id);
-            if (!row) return null;
-            return (
-              <NavItem
-                key={key}
-                dragKey={key}
-                icon={row.icon || 'layout-grid'}
-                label={row.name}
-                current={row.id === apps.current}
-                index={index}
-                onClick={() => apps.onOpen(row.id, row.chat)}
-              />
+            const row = navRow(key, index);
+            // «Ассистент» stands under «Sinopia Studio» (or under «Поиск» where there is no Sinopia).
+            return key === assistantAfter && assistant ? (
+              <Fragment key={key}>
+                {row}
+                <AssistantRow current={assistant.current} onOpen={assistant.onOpen} index={index} />
+              </Fragment>
+            ) : (
+              row
             );
           })}
         {more.length > 0 && <MoreMenu items={more} />}

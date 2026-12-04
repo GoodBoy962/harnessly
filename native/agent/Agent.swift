@@ -1,0 +1,233 @@
+import AppKit
+import Darwin
+import Security
+
+func refused(_ code: String, _ message: String) -> Data {
+    try! JSONSerialization.data(withJSONObject: [
+        "version": HLAgentXPCVersion,
+        "error": ["code": code, "message": message],
+    ])
+}
+
+private func signingTeam() -> String? {
+    var code: SecCode?
+    guard SecCodeCopySelf(SecCSFlags(rawValue: 0), &code) == errSecSuccess, let code else { return nil }
+    var staticCode: SecStaticCode?
+    guard SecCodeCopyStaticCode(code, SecCSFlags(rawValue: 0), &staticCode) == errSecSuccess,
+          let staticCode else { return nil }
+    var info: CFDictionary?
+    guard SecCodeCopySigningInformation(staticCode, SecCSFlags(rawValue: kSecCSSigningInformation), &info) == errSecSuccess,
+          let info = info as? [String: Any],
+          let team = info[kSecCodeInfoTeamIdentifier as String] as? String,
+          team.range(of: "^[A-Z0-9]{10}$", options: .regularExpression) != nil else { return nil }
+    return team
+}
+
+final class ReplyBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private let ready = DispatchSemaphore(value: 0)
+    private var data: Data?
+
+    func finish(_ bytes: Data) {
+        lock.lock()
+        defer { lock.unlock() }
+        guard data == nil else { return }
+        data = bytes
+        ready.signal()
+    }
+
+    func wait(until: DispatchTime) -> Data? {
+        guard ready.wait(timeout: until) == .success else { return nil }
+        lock.lock()
+        defer { lock.unlock() }
+        return data
+    }
+}
+
+private final class AgentControl: NSObject, HLAgentControl {
+    private weak var host: AgentHost?
+    private weak var connection: NSXPCConnection?
+
+    init(host: AgentHost, connection: NSXPCConnection) {
+        self.host = host
+        self.connection = connection
+    }
+
+    func attach(reply: @escaping @Sendable (UInt32) -> Void) {
+        DispatchQueue.main.async {
+            guard let host = self.host, let connection = self.connection else { return }
+            host.attach(connection)
+            reply(HLAgentXPCVersion)
+        }
+    }
+
+    func updateWorkspace(_ request: Data, reply: @escaping (Data) -> Void) {
+        guard request.count <= 16_384, let input = String(data: request, encoding: .utf8), !input.contains("\0") else {
+            reply(refused("invalid_request", "Malformed workspace update"))
+            return
+        }
+        let response = input.withCString(hl_agent_update)
+        guard let response else {
+            reply(refused("ui_unavailable", "Workspace registry unavailable"))
+            return
+        }
+        defer { hl_agent_free(response) }
+        reply(Data(String(cString: response).utf8))
+    }
+}
+
+private final class AgentHost: NSObject, NSXPCListenerDelegate, @unchecked Sendable {
+    private let requirement: String
+    private let appURL: URL
+    private let listener: NSXPCListener
+    private var browser: NSXPCConnection?
+    private var launching = false
+    private var launchError = false
+
+    init(team: String, appURL: URL) {
+        self.requirement = "anchor apple generic and certificate leaf[subject.OU] = \"\(team)\" and identifier \"\(HLDesktopIdentifier)\""
+        self.appURL = appURL
+        self.listener = NSXPCListener(machServiceName: HLAgentMachService)
+        super.init()
+        listener.delegate = self
+    }
+
+    func start() {
+        listener.resume()
+    }
+
+    func listener(_ listener: NSXPCListener, shouldAcceptNewConnection connection: NSXPCConnection) -> Bool {
+        guard connection.effectiveUserIdentifier == getuid() else { return false }
+        connection.setCodeSigningRequirement(requirement)
+        connection.exportedInterface = NSXPCInterface(with: HLAgentControl.self)
+        connection.exportedObject = AgentControl(host: self, connection: connection)
+        connection.remoteObjectInterface = NSXPCInterface(with: HLAppBrowser.self)
+        let connectionID = ObjectIdentifier(connection)
+        let lost: @Sendable () -> Void = { [weak self] in
+            DispatchQueue.main.async {
+                guard let self, let browser = self.browser, ObjectIdentifier(browser) == connectionID else { return }
+                self.browser = nil
+            }
+        }
+        connection.invalidationHandler = lost
+        connection.interruptionHandler = lost
+        connection.resume()
+        return true
+    }
+
+    func attach(_ connection: NSXPCConnection) {
+        launchError = false
+        let previous = browser
+        browser = connection
+        if let previous, previous !== connection {
+            previous.invalidate()
+        }
+    }
+
+    func interruptBrowser() {
+        browser?.invalidate()
+        browser = nil
+    }
+
+    func invoke(_ request: Data, workspace: String, generation: UInt64, before deadline: DispatchTime, box: ReplyBox) {
+        guard workspace.withCString({ hl_agent_can_dispatch($0, true, generation) }) else {
+            box.finish(refused("ui_unavailable", "Browser access paused before dispatch"))
+            return
+        }
+        guard .now() < deadline else {
+            box.finish(refused("ui_unavailable", "Browser deadline expired before dispatch"))
+            return
+        }
+        if let browser {
+            guard let remote = browser.remoteObjectProxyWithErrorHandler({ _ in
+                box.finish(refused("outcome_unknown", "Lost browser response. Check state before sending input."))
+            }) as? HLAppBrowser else {
+                box.finish(refused("ui_unavailable", "Browser XPC endpoint unavailable"))
+                return
+            }
+            remote.invoke(request, reply: box.finish)
+            return
+        }
+        if launchError {
+            box.finish(refused("ui_unavailable", "The desktop app could not be started"))
+            return
+        }
+        if !launching && NSRunningApplication.runningApplications(withBundleIdentifier: HLDesktopIdentifier).isEmpty {
+            launching = true
+            let config = NSWorkspace.OpenConfiguration()
+            config.activates = false
+            config.arguments = [HLAgentBackgroundArgument]
+            NSWorkspace.shared.openApplication(at: appURL, configuration: config) { _, error in
+                DispatchQueue.main.async {
+                    self.launching = false
+                    self.launchError = error != nil
+                }
+            }
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(50)) {
+            self.invoke(request, workspace: workspace, generation: generation, before: deadline, box: box)
+        }
+    }
+}
+
+private var host: AgentHost?
+
+@_cdecl("hl_app_browser")
+func appBrowser(_ input: UnsafePointer<CChar>, _ space: UnsafePointer<CChar>, _ deadlineMs: UInt64, _ generation: UInt64) -> UnsafeMutablePointer<CChar>? {
+    let nowMs = UInt64(Date().timeIntervalSince1970 * 1_000)
+    guard deadlineMs > nowMs, deadlineMs - nowMs <= 60_000 else { return nil }
+    let deadline = DispatchTime.now() + .milliseconds(Int(deadlineMs - nowMs))
+    let request = Data(String(cString: input).utf8)
+    let workspace = String(cString: space)
+    let box = ReplyBox()
+    DispatchQueue.main.async {
+        guard let host else {
+            box.finish(refused("ui_unavailable", "The signed app connection is unavailable"))
+            return
+        }
+        host.invoke(request, workspace: workspace, generation: generation, before: deadline, box: box)
+    }
+    guard let output = box.wait(until: deadline), output.count <= 32 * 1024 * 1024,
+          let json = String(data: output, encoding: .utf8), !json.contains("\0") else { return nil }
+    return strdup(json)
+}
+
+@_cdecl("hl_app_free")
+func appFree(_ output: UnsafeMutablePointer<CChar>) {
+    free(output)
+}
+
+@main
+struct AgentMain {
+    @MainActor
+    static func main() {
+        // This path is used by the macOS CI smoke test before Developer ID signing.
+        if CommandLine.arguments == [CommandLine.arguments[0], "--version"] {
+            print("Harnessly Agent XPC \(HLAgentXPCVersion)")
+            return
+        }
+        let application = NSApplication.shared
+        application.setActivationPolicy(.accessory)
+        guard let team = signingTeam(),
+              let root = try? FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask,
+                                                     appropriateFor: nil, create: true) else {
+            fputs("Harnessly Agent requires a signed app bundle and a user data folder\n", stderr)
+            exit(1)
+        }
+        let executable = URL(fileURLWithPath: CommandLine.arguments[0])
+        let appURL = executable.deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let data = root.appendingPathComponent("Harnessly Agent", isDirectory: true)
+        guard data.path.withCString(hl_agent_start) else {
+            fputs("Harnessly Agent could not open its workspace registry\n", stderr)
+            exit(1)
+        }
+        let service = AgentHost(team: team, appURL: appURL)
+        host = service
+        service.start()
+        let menu = AgentMenu(auditURL: data.appendingPathComponent("activity.jsonl"), interruptBrowser: service.interruptBrowser)
+        menu.install()
+        withExtendedLifetime(menu) {
+            application.run()
+        }
+    }
+}

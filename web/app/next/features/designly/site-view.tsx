@@ -67,6 +67,7 @@ import {
   type IFloat,
   type IPoint,
   type TDock,
+  type TDropZone,
 } from '@/next/features/designly/site-drag';
 import {
   GUEST_KEY_CODE,
@@ -88,7 +89,12 @@ import {
 import SiteDevtools from '@/next/features/designly/site-devtools';
 import type { IStyleItem } from '@/next/features/designly/element-style';
 import { GUEST_ORIGIN, frameOrigin, fromFrame } from '@/next/features/designly/bridge-origin';
-import { AnchorContext, createAnchorStore, type IAnchorItem } from '@/next/features/designly/note-anchor';
+import {
+  AnchorContext,
+  createAnchorStore,
+  type IAnchorItem,
+  type IAnchorStore,
+} from '@/next/features/designly/note-anchor';
 import { useDomBridge } from '@/next/features/designly/use-dom-bridge';
 import TourAnchor, { TOUR_ANCHOR } from '@/next/features/tour/tour-anchor';
 import { useTourStep } from '@/next/features/tour/use-tour-step';
@@ -366,6 +372,10 @@ export interface ISiteStage {
   /** The side of the docked chat, and its width. */
   dock: TDock;
   chatW: number;
+  /** Shared drag/dock/float/island placement callbacks (also used by DeckView and VideoView). */
+  onZone?: TDropZone;
+  onFloat?: (float: IFloat) => void;
+  onChatW?: (width: number) => void;
   chat: ReactNode;
   island: ReactNode;
   /** A space's finished turn, said as the field's one line (renders nothing itself; HRN-1469). */
@@ -500,6 +510,9 @@ export interface ITweaksPort extends ISiteProps {
 export interface ICommentsLayerSlot {
   frame: RefObject<HTMLIFrameElement | null>;
   origin: string | null;
+  /** The view's own following of blocks (its notes'), which the comments' pins join: the page keeps one
+   *  set. Absent, the layer asks the page itself. */
+  anchors?: { store: IAnchorStore; set: (items: IAnchorItem[]) => void };
 }
 
 const SiteView = ({
@@ -620,6 +633,14 @@ const SiteView = ({
   const anchorsRef = useRef<HTMLDivElement>(null);
   // Where the page says the pinned blocks are: the pins read it in the frame it comes, without a render.
   const [anchorStore] = useState(createAnchorStore);
+  // The blocks the comments' pins stand on, sent with the notes' ones.
+  const [commentAnchors, setCommentAnchors] = useState<IAnchorItem[]>([]);
+  const latestCommentAnchors = useRef(commentAnchors);
+  const [commentsAnchorsPort] = useState(() => ({
+    store: anchorStore,
+    set: (items: IAnchorItem[]) =>
+      setCommentAnchors((was) => (JSON.stringify(was) === JSON.stringify(items) ? was : items)),
+  }));
   const area = useAreaSize(areaRef);
 
   // «Назад» is only for a link of the prototype followed while looking: the pages the links were followed from.
@@ -872,6 +893,7 @@ const SiteView = ({
     latestStage.current = stage;
     latestImagesOn.current = imagesOn;
     latestTourFrame.current = tourFrame;
+    latestCommentAnchors.current = commentAnchors;
   });
   const scrollTimer = useRef(0);
   const onPageScroll = (y: number) => {
@@ -1119,6 +1141,7 @@ const SiteView = ({
     const items = [
       ...(latestStage.current?.anchors ?? []),
       ...(ring ? [{ key: TOUR_ANCHOR, pick: null, selector: ring }] : []),
+      ...latestCommentAnchors.current,
     ];
     slot?.frame.contentWindow?.postMessage({ type: 'tk:anchors', items }, slot.origin);
   };
@@ -1404,7 +1427,7 @@ const SiteView = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [liveHint]);
   // The blocks the pins stand on: the set goes again whenever it changes.
-  const anchorsKey = JSON.stringify([stage?.anchors ?? [], tourFrame]);
+  const anchorsKey = JSON.stringify([stage?.anchors ?? [], tourFrame, commentAnchors]);
   useEffect(() => {
     sendAnchors();
     // sendAnchors reads the frame of this src and the latest stage; the set's key says when it changed.
@@ -2023,6 +2046,22 @@ const SiteView = ({
                   </span>
                 </button>
               )}
+              {/* The pins of the board's comments, shown or hidden (HRN-1917): only while the board has some. */}
+              {!guest && comments && comments.count > 0 && (
+                <button
+                  type="button"
+                  className="hx-head-btn hx-tipped hx-browser__comments"
+                  aria-pressed={comments.shown}
+                  aria-label={t(comments.shown ? 'next.site.commentsHide' : 'next.site.commentsShow')}
+                  onClick={comments.toggleShown}
+                >
+                  <Icon name={comments.shown ? 'message-square-text' : 'message-square'} />
+                  <span className="hx-browser__count">{comments.count}</span>
+                  <span className="hx-tip" data-pos="below">
+                    {t(comments.shown ? 'next.site.commentsHide' : 'next.site.commentsShow')}
+                  </span>
+                </button>
+              )}
               {/* Beside a phone the settings are on its pill. */}
               {!phone && (!phonePillOn || phonePillHidden) && (
                 <button
@@ -2275,6 +2314,7 @@ const SiteView = ({
                                   <CommentsLayerSlot
                                     frame={frameRef}
                                     origin={guest ? GUEST_ORIGIN : frameOrigin(src)}
+                                    anchors={commentsAnchorsPort}
                                   />
                                 )}
                                 {src !== null &&

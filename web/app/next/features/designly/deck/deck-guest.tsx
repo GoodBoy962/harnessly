@@ -517,7 +517,12 @@ const DeckGuest = ({
           <span className="hx-deck-guest__kbd">C</span>
         </Button>
       )}
-      <Button variant="primary" size="sm" onClick={enterFull} aria-label={t('next.deck.bar.full')}>
+      <Button
+        variant={actions ? 'ghost' : 'primary'}
+        size="sm"
+        onClick={enterFull}
+        aria-label={t('next.deck.bar.full')}
+      >
         <Icon name="maximize-2" size="sm" />
         <span className="hx-deck-guest__lbl">{t('next.deck.bar.full')}</span>
         <span className="hx-deck-guest__kbd">F</span>

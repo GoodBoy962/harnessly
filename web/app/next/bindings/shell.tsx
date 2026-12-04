@@ -68,6 +68,8 @@ import type { IHeaderGoal } from '@/next/features/header/goal-dialog';
 import { settled } from '@/next/bindings/outcome';
 import { BackgroundButton, TerminalButton } from '@/next/features/header/header-buttons';
 import { ChatTerminalContext, ChatTerminalSlotContext } from '@/next/features/terminal/chat-terminal';
+import DotPage from '@/next/features/dot/dot-page';
+import { useHubSwitches } from '@/next/features/manage/hub-switches';
 import NotificationCenter from '@/next/features/notifications/notification-center';
 import { readOpened, useNotificationCenter } from '@/next/bindings/notification-center';
 import { BrowserProfileAskHost } from '@/next/bindings/browser-profile-asks';
@@ -183,7 +185,6 @@ import { useAppUpdate } from '@/next/bindings/use-app-update';
 import { useRelease } from '@/next/bindings/use-release';
 import ReleaseNotice from '@/next/features/update/release-notice';
 import ShellNotice from '@/next/features/update/shell-notice';
-import { DesktopBrowserBoot } from '@/next/features/browser/desktop-browser-ui';
 import UpdateBanner from '@/next/features/update/update-banner';
 import RolloutBanner from '@/next/features/rollout/rollout-banner';
 import { usePushFirstVisit } from '@/next/bindings/push-first-visit';
@@ -1226,6 +1227,7 @@ const Shell = ({ owner }: IShellProps) => {
       onSelect: () => openScreen({ kind: ROUTE.settings, section: null }),
     },
   ];
+  const hubSwitches = useHubSwitches();
   const moreAll: readonly IMoreItem[] = [
     {
       id: 'routines',
@@ -1266,7 +1268,9 @@ const Shell = ({ owner }: IShellProps) => {
   // «Hub first»: no Tasks and Help; Management is the hub's row (and only when this person has a hub).
   const moreBase: readonly IMoreItem[] = hubFirst
     ? hubEntry
-      ? [{ ...moreAll[1]!, onSelect: () => window.location.assign(hubEntry), current: false }]
+      ? moreAll
+          .filter((m) => m.id === 'manage')
+          .map((m) => ({ ...m, onSelect: () => window.location.assign(hubEntry), current: false }))
       : []
     : moreAll;
   // test chats stay out of the list; the item that shows them is there while there are any (or they are shown).
@@ -1523,6 +1527,11 @@ const Shell = ({ owner }: IShellProps) => {
         current: route.kind === ROUTE.assistant,
         onOpen: () => openScreen({ kind: ROUTE.assistant }),
       }}
+      dot={
+        hubSwitches?.dot
+          ? { current: route.kind === ROUTE.dot, onOpen: () => openScreen({ kind: ROUTE.dot }) }
+          : undefined
+      }
       onNewChat={() => {
         newChatProjectStore.set(null);
         newChatMachineStore.set(null);
@@ -1786,7 +1795,6 @@ const Shell = ({ owner }: IShellProps) => {
       <UpdateBanner available={update.available} onReload={update.reload} onDismiss={update.dismiss} />
       <ReleaseNotice release={update.available ? null : release.release} onDismiss={release.dismiss} />
       <ShellNotice />
-      <DesktopBrowserBoot />
       <WhatsNew ready={boot.k === 'ready'} updating={update.available} />
       <LearnWelcome
         fresh={boot.k === 'ready' && model.chats !== null && model.chats.length === 0}
@@ -1890,6 +1898,7 @@ const Shell = ({ owner }: IShellProps) => {
         route.kind !== ROUTE.help &&
         route.kind !== ROUTE.learn &&
         route.kind !== ROUTE.assistant &&
+        route.kind !== ROUTE.dot &&
         route.kind !== ROUTE.chatgpt &&
         route.kind !== ROUTE.app &&
         route.kind !== ROUTE.review &&
@@ -2067,6 +2076,9 @@ const Shell = ({ owner }: IShellProps) => {
         />
       )}
       {route.kind === ROUTE.learn && <LearnPage onOpenDrawer={() => setDrawerOpen(true)} />}
+      {boot.k !== 'failed' && route.kind === ROUTE.dot && (
+        <DotPage onOpenDrawer={() => setDrawerOpen(true)} machine={model.active} />
+      )}
       {boot.k !== 'failed' && !noV2 && route.kind === ROUTE.chatgpt && (route.machine ?? model.active) && (
         <ChatGptScreen
           key={`${route.machine ?? model.active}/${route.id}`}

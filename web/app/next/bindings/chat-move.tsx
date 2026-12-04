@@ -68,6 +68,7 @@ export function useChatMove(machine: MachineId, conv: string): IChatMove {
         ...(choice.agent.profile ? { profile: choice.agent.profile } : {}),
         model: { id: choice.model.id },
         withoutFiles: choice.withoutFiles,
+        ...(choice.withChanges ? { withChanges: true } : {}),
       });
       setMoved({
         conv,

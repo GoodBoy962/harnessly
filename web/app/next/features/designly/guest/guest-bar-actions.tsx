@@ -13,7 +13,8 @@ export const GuestBarActions = ({ config }: { config: IGuestConfig }) => {
     <div className="hx-guest-acts">
       {signInUrl && (
         <a
-          className="hx-guest-act hx-guest-act--signin"
+          className="hx-btn hx-guest-act hx-guest-act--signin"
+          data-size="sm"
           href={signInUrl}
           aria-label={t('next.guest.signIn')}
           title={t('next.guest.signIn')}
@@ -24,7 +25,9 @@ export const GuestBarActions = ({ config }: { config: IGuestConfig }) => {
       )}
       {workspaceUrl && (
         <a
-          className="hx-guest-act hx-guest-act--ws"
+          className="hx-btn hx-guest-act hx-guest-act--ws"
+          data-variant="primary"
+          data-size="sm"
           href={workspaceUrl}
           aria-label={t('next.guest.openWorkspace')}
           title={t('next.guest.openWorkspace')}

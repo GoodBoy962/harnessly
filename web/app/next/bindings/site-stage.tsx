@@ -1150,6 +1150,9 @@ export const useSiteStage = ({
     float: shownFloat,
     dock,
     chatW,
+    onZone,
+    onFloat: setFloat,
+    onChatW: setChatW,
     context: (ctx) =>
       setDeckCtx((have) =>
         have?.label === ctx?.label &&

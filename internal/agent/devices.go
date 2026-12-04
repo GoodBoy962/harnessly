@@ -45,6 +45,12 @@ func (a *Agent) devicesRoute(w http.ResponseWriter, r *http.Request) {
 	}
 	status, data, err := a.hub.signedPost(r.Context(), devicesTimeout, hubproto.SignDevices, path, body)
 	if err != nil {
+		if hubproto.DeviceMCPGrant(op) != "" {
+			reply(w, http.StatusBadGateway, map[string]string{
+				"error": hubproto.DeviceOutcomeUnknown, "message": "The hub reply was lost. Check the device state before sending input.",
+			})
+			return
+		}
 		reply(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
 		return
 	}

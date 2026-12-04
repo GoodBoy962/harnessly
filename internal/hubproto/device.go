@@ -180,6 +180,7 @@ func (g DeviceGrants) Clean() DeviceGrants { return g.clean() }
 
 // DeviceHello is the first event of a device's link.
 type DeviceHello struct {
+	MCP          bool         `json:"mcp,omitempty"`
 	ShellVersion string       `json:"shellVersion"`
 	OS           string       `json:"os"`
 	Arch         string       `json:"arch"`
@@ -205,6 +206,10 @@ type DevicesCall struct {
 	Device string          `json:"device"`
 	Tool   string          `json:"tool"`
 	Params json.RawMessage `json:"params,omitempty"`
+	// These fields are required for MCP tools. The originating call keeps them across transport retries.
+	Conversation   string `json:"conversationId,omitempty"`
+	DeadlineUnixMS int64  `json:"deadlineUnixMs,omitempty"`
+	IdempotencyKey string `json:"idempotencyKey,omitempty"`
 }
 
 // DeviceInfo is a device as an agent sees it.

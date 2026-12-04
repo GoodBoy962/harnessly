@@ -88,14 +88,12 @@ type Manager struct {
 	ctx          context.Context
 	cancel       context.CancelFunc
 	wg           sync.WaitGroup
-	desktop      *DesktopTunnels
 }
 
 // New creates a lazy manager; Instance starts the first connection.
 func New(cfg Config) *Manager {
 	ctx, cancel := context.WithCancel(context.Background())
-	return &Manager{probe: provision.Probe, cfg: cfg, instances: make(map[string]*Instance), profileLocks: make(map[string]chan struct{}), ctx: ctx, cancel: cancel,
-		desktop: newDesktopTunnels()}
+	return &Manager{probe: provision.Probe, cfg: cfg, instances: make(map[string]*Instance), profileLocks: make(map[string]chan struct{}), ctx: ctx, cancel: cancel}
 }
 
 // Enabled reports whether browser access is configured.
@@ -237,7 +235,7 @@ func (m *Manager) dropLeftover(ctx context.Context, id string, i *Instance) (boo
 func (i *Instance) connect(ctx context.Context) (*cdp.Conn, error) {
 	cfg := i.manager.cfg
 	if i.profile.Kind == "attached" {
-		return i.manager.dialAttached(ctx, i.profile.CDP, i.event)
+		return dialAttached(ctx, i.profile.CDP, i.event)
 	}
 	socket := i.manager.profileSocket(i.profile.ID)
 	dial := func() (net.Conn, error) { return (&net.Dialer{Timeout: time.Second}).DialContext(ctx, "unix", socket) }
