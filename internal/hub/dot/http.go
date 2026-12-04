@@ -13,8 +13,11 @@ import (
 // Mount registers all Dot HTTP routes on mux.
 // Every person route is gated by auth.Require and the rollout switch `hub-dot` (returns 404 when off).
 func (s *Service) Mount(mux *http.ServeMux) {
+	mux.Handle("POST /api/dot/sources/{id}", s.d.Require(s.withGate(s.handleSourceAction)))
 	mux.Handle("GET /api/dot/state", s.d.Require(s.withGate(s.handleState)))
 	mux.Handle("POST /api/dot/messages", s.d.Require(s.withGate(s.handlePostMessage)))
+	mux.Handle("POST /api/dot/messages/{id}/open", s.d.Require(s.withGate(s.handleOpenMessage)))
+	mux.Handle("PATCH /api/dot/messages/{id}", s.d.Require(s.withGate(s.handlePinMessage)))
 	mux.Handle("POST /api/dot/messages/{id}/action", s.d.Require(s.withGate(s.handleMessageAction)))
 	mux.Handle("POST /api/dot/watch", s.d.Require(s.withGate(s.handleCreateWatch)))
 	mux.Handle("PATCH /api/dot/watch/{id}", s.d.Require(s.withGate(s.handleUpdateWatch)))
@@ -68,19 +71,27 @@ func (s *Service) handleState(w http.ResponseWriter, r *http.Request, p *auth.Pr
 	if err != nil {
 		return err
 	}
+	pinned, err := s.listPinnedMessages(ctx, p.User.ID)
+	if err != nil {
+		return err
+	}
 	httpx.WriteJSON(w, http.StatusOK, StateResponse{
-		Paused:      paused,
-		ActiveSlots: active,
-		MaxSlots:    MaxActiveSlotsPerUser,
-		Messages:    msgs,
-		WatchItems:  items,
+		Paused:         paused,
+		ActiveSlots:    active,
+		MaxSlots:       MaxActiveSlotsPerUser,
+		Messages:       msgs,
+		WatchItems:     items,
+		Sources:        s.sourceRows(ctx, p.User.ID),
+		PinnedMessages: pinned,
+		Activity:       s.activity(ctx, p.User.ID, active),
 	})
 	return nil
 }
 
 func (s *Service) handlePostMessage(w http.ResponseWriter, r *http.Request, p *auth.Principal) error {
 	var in struct {
-		Body string `json:"body"`
+		Body    string `json:"body"`
+		ReplyTo string `json:"replyTo,omitempty"`
 	}
 	if err := readJSON(r, &in); err != nil {
 		return err
@@ -90,14 +101,38 @@ func (s *Service) handlePostMessage(w http.ResponseWriter, r *http.Request, p *a
 		return httpx.New(http.StatusBadRequest, "empty_body", "Напишите сообщение Доту")
 	}
 	ctx := r.Context()
+	var original Message
+	if in.ReplyTo != "" {
+		var err error
+		original, err = s.getMessage(ctx, p.User.ID, in.ReplyTo)
+		if err != nil {
+			return err
+		}
+	}
+
 	userMsg, err := s.AppendMessage(ctx, Message{
 		UserID:     p.User.ID,
 		Role:       RoleUser,
 		Body:       text,
+		ReplyTo:    original.ID,
 		SourceKind: SourceOwn,
 	})
 	if err != nil {
 		return err
+	}
+	related := original.Body
+	answer, replyErr := s.replyScout(ctx, p.User.ID, text, related)
+	if replyErr != nil {
+		s.d.Log.Warn("dot source control failed", "error", replyErr)
+		answer = "Не удалось изменить опрос. Текущее состояние можно посмотреть, спросив «за чем следишь?»."
+	}
+	if answer != "" {
+		reply, err := s.AppendMessage(ctx, Message{UserID: p.User.ID, Role: RoleDot, Body: answer, SourceKind: SourceOwn, CreatedAt: userMsg.CreatedAt + 1})
+		if err != nil {
+			return err
+		}
+		httpx.WriteJSON(w, http.StatusCreated, map[string]any{"message": userMsg, "reply": reply, "runId": ""})
+		return nil
 	}
 	// Deterministically link any mentioned issue/MR/board to an existing active case (never silently creates a case).
 	_, _ = s.AutoLinkText(ctx, p.User.ID, RefChat, "dot:"+userMsg.ID, "Чат с Дотом", text, text)
@@ -123,8 +158,14 @@ func (s *Service) handlePostMessage(w http.ResponseWriter, r *http.Request, p *a
 		promptCtx = sb.String()
 	}
 
+	if related != "" {
+		promptCtx += "\nПользователь отвечает на эту строку Дота (контекст):\n" + messageContext(original)
+	}
+	promptCtx += "\nСостояние источников и ожиданий в хабе:\n" + s.scoutContextForReply(ctx, p.User.ID)
+	promptCtx += "\nДля опросов используй trigger_add с draft или replace. Для ожидания используй инструменты ожиданий Дота."
+
 	// Queue a responsive worker run so the person's machine can act on it.
-	run, err := s.QueueRun(ctx, p.User.ID, TriggerUserReply, SourceOwn, "", "", promptCtx)
+	run, err := s.QueueRun(ctx, p.User.ID, TriggerUserReply, SourceOwn, "reply:"+userMsg.ID, "", promptCtx)
 	if err != nil {
 		return err
 	}

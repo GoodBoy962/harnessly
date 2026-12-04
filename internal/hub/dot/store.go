@@ -127,6 +127,7 @@ func (s *Service) CreateWatchItem(ctx context.Context, userID string, in WatchIt
 
 // WatchPatch updates mutable fields on a WatchItem.
 type WatchPatch struct {
+	Paused      *bool   `json:"paused,omitempty"`
 	Title       *string `json:"title,omitempty"`
 	Notes       *string `json:"notes,omitempty"`
 	Status      *string `json:"status,omitempty"`
@@ -136,6 +137,9 @@ type WatchPatch struct {
 
 // UpdateWatchItem patches status, wake_at, title, or notes on a person's watch item.
 func (s *Service) UpdateWatchItem(ctx context.Context, userID, id string, p WatchPatch) (WatchItem, error) {
+	if p.Paused != nil {
+		return s.setWatchPaused(ctx, userID, id, *p.Paused)
+	}
 	item, err := s.GetWatchItem(ctx, userID, id)
 	if err != nil {
 		return WatchItem{}, err
@@ -197,10 +201,10 @@ func (s *Service) DeleteWatchItem(ctx context.Context, userID, id string) error 
 // GetWatchItem reads one watch item owned by userID.
 func (s *Service) GetWatchItem(ctx context.Context, userID, id string) (WatchItem, error) {
 	var it WatchItem
-	err := s.d.DB.QueryRow(ctx, `SELECT id, user_id, kind, parent_id, title, notes, external_ref, source_kind, status, wake_at, expires_at, created_at, updated_at
+	err := s.d.DB.QueryRow(ctx, `SELECT id, user_id, kind, parent_id, title, notes, external_ref, source_kind, status, wake_at, expires_at, created_at, updated_at, `+watchPausedExpr+`
 		FROM dot_watch_items WHERE id = ? AND user_id = ?`, id, userID).Scan(
 		&it.ID, &it.UserID, &it.Kind, &it.ParentID, &it.Title, &it.Notes, &it.ExternalRef,
-		&it.SourceKind, &it.Status, &it.WakeAt, &it.ExpiresAt, &it.CreatedAt, &it.UpdatedAt)
+		&it.SourceKind, &it.Status, &it.WakeAt, &it.ExpiresAt, &it.CreatedAt, &it.UpdatedAt, &it.Paused)
 	if errors.Is(err, sql.ErrNoRows) {
 		return WatchItem{}, httpx.New(http.StatusNotFound, "not_found", "Запись не найдена")
 	}
@@ -218,7 +222,7 @@ func (s *Service) GetWatchItem(ctx context.Context, userID, id string) (WatchIte
 // ListWatchItems lists active & recently fired watch items for userID with their links attached.
 func (s *Service) ListWatchItems(ctx context.Context, userID string) ([]WatchItem, error) {
 	rows, err := s.d.DB.Query(ctx, `SELECT id, user_id, kind, parent_id, title, notes, external_ref, source_kind, status, wake_at, expires_at, created_at, updated_at,
- EXISTS (SELECT 1 FROM dot_expectations WHERE item_id = dot_watch_items.id)
+ EXISTS (SELECT 1 FROM dot_expectations WHERE item_id = dot_watch_items.id), `+watchPausedExpr+`
 		FROM dot_watch_items
 		WHERE user_id = ? AND status IN (?, ?)
 		ORDER BY CASE WHEN wake_at > 0 THEN 0 ELSE 1 END, wake_at ASC, updated_at DESC
@@ -232,7 +236,7 @@ func (s *Service) ListWatchItems(ctx context.Context, userID string) ([]WatchIte
 	for rows.Next() {
 		var it WatchItem
 		if err := rows.Scan(&it.ID, &it.UserID, &it.Kind, &it.ParentID, &it.Title, &it.Notes, &it.ExternalRef,
-			&it.SourceKind, &it.Status, &it.WakeAt, &it.ExpiresAt, &it.CreatedAt, &it.UpdatedAt, &it.Expectation); err != nil {
+			&it.SourceKind, &it.Status, &it.WakeAt, &it.ExpiresAt, &it.CreatedAt, &it.UpdatedAt, &it.Expectation, &it.Paused); err != nil {
 			return nil, err
 		}
 		byID[it.ID] = len(items)
@@ -392,71 +396,65 @@ func (s *Service) AppendMessage(ctx context.Context, m Message) (Message, error)
 	if err != nil {
 		return Message{}, fmt.Errorf("marshal actions: %w", err)
 	}
+	resultJSON, err := json.Marshal(cleanResult(m.Result))
+	if err != nil {
+		return Message{}, err
+	}
 	if _, err := s.d.DB.Exec(ctx, `INSERT INTO dot_messages
-		(id, user_id, role, body, step_note, attachment_json, actions_json, source_kind, watch_item_id, worker_chat_id, worker_machine_id, telegram_sent_at, created_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		(id, user_id, role, body, step_note, attachment_json, actions_json, source_kind, watch_item_id, worker_chat_id, worker_machine_id, telegram_sent_at, created_at, reply_to, result_json)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		m.ID, m.UserID, m.Role, m.Body, m.StepNote, attJSON, string(actBytes), m.SourceKind,
-		m.WatchItemID, m.WorkerChatID, m.WorkerMachineID, m.TelegramSentAt, m.CreatedAt); err != nil {
+		m.WatchItemID, m.WorkerChatID, m.WorkerMachineID, m.TelegramSentAt, m.CreatedAt, m.ReplyTo, string(resultJSON)); err != nil {
 		return Message{}, err
 	}
 	return m, nil
 }
+
+const messageColumns = `id, user_id, role, body, step_note, attachment_json, actions_json,
+	source_kind, watch_item_id, worker_chat_id, worker_machine_id, telegram_sent_at, created_at,
+	COALESCE(reply_to, ''), COALESCE(pinned, 0), COALESCE(result_json, '')`
 
 // ListMessages returns the person's recent Dot chat messages in chronological order.
 func (s *Service) ListMessages(ctx context.Context, userID string, limit int) ([]Message, error) {
 	if limit <= 0 || limit > maxMessagesOut {
 		limit = maxMessagesOut
 	}
-	rows, err := s.d.DB.Query(ctx, `SELECT id, user_id, role, body, step_note, attachment_json, actions_json,
-		source_kind, watch_item_id, worker_chat_id, worker_machine_id, telegram_sent_at, created_at
-		FROM (
+	return s.listMessages(ctx, `SELECT `+messageColumns+` FROM (
 			SELECT * FROM dot_messages WHERE user_id = ?
-            AND NOT (role = 'dot' AND source_kind = 'external' AND body LIKE 'Подключил %'
-              AND (body LIKE '% — слежу за:%' OR body LIKE '% — нечего отслеживать,%'))
-            ORDER BY created_at DESC LIMIT ?
+			AND NOT (role = 'dot' AND source_kind = 'external' AND body LIKE 'Подключил %'
+			  AND (body LIKE '% — слежу за:%' OR body LIKE '% — нечего отслеживать,%'))
+			ORDER BY created_at DESC LIMIT ?
 		) sub ORDER BY created_at ASC`, userID, limit)
+}
+
+func (s *Service) listPinnedMessages(ctx context.Context, owner string) ([]Message, error) {
+	return s.listMessages(ctx, `SELECT `+messageColumns+` FROM dot_messages WHERE user_id = ? AND pinned = 1
+		ORDER BY created_at DESC LIMIT ?`, owner, maxMessagesOut)
+}
+
+func (s *Service) listMessages(ctx context.Context, query string, args ...any) ([]Message, error) {
+	rows, err := s.d.DB.Query(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	out := []Message{}
 	for rows.Next() {
-		var m Message
-		var attRaw, actRaw string
-		if err := rows.Scan(&m.ID, &m.UserID, &m.Role, &m.Body, &m.StepNote, &attRaw, &actRaw,
-			&m.SourceKind, &m.WatchItemID, &m.WorkerChatID, &m.WorkerMachineID, &m.TelegramSentAt, &m.CreatedAt); err != nil {
+		m, err := scanMessage(rows)
+		if err != nil {
 			return nil, err
-		}
-		if attRaw != "" {
-			var att Attachment
-			if json.Unmarshal([]byte(attRaw), &att) == nil {
-				m.Attachment = &att
-			}
-		}
-		if actRaw != "" {
-			var acts []ActionButton
-			if json.Unmarshal([]byte(actRaw), &acts) == nil {
-				m.Actions = acts
-			}
 		}
 		out = append(out, m)
 	}
 	return out, rows.Err()
 }
 
-// CompleteMessageAction marks an inline action button on a message as done and persists it.
-func (s *Service) CompleteMessageAction(ctx context.Context, userID, msgID, actionID, doneText string) (Message, error) {
+func scanMessage(row interface{ Scan(...any) error }) (Message, error) {
 	var m Message
-	var attRaw, actRaw string
-	err := s.d.DB.QueryRow(ctx, `SELECT id, user_id, role, body, step_note, attachment_json, actions_json,
-		source_kind, watch_item_id, worker_chat_id, worker_machine_id, telegram_sent_at, created_at
-		FROM dot_messages WHERE id = ? AND user_id = ?`, msgID, userID).Scan(
-		&m.ID, &m.UserID, &m.Role, &m.Body, &m.StepNote, &attRaw, &actRaw,
-		&m.SourceKind, &m.WatchItemID, &m.WorkerChatID, &m.WorkerMachineID, &m.TelegramSentAt, &m.CreatedAt)
-	if errors.Is(err, sql.ErrNoRows) {
-		return Message{}, httpx.New(http.StatusNotFound, "not_found", "Сообщение не найдено")
-	}
-	if err != nil {
+	var attRaw, actRaw, resultRaw string
+	if err := row.Scan(&m.ID, &m.UserID, &m.Role, &m.Body, &m.StepNote, &attRaw, &actRaw,
+		&m.SourceKind, &m.WatchItemID, &m.WorkerChatID, &m.WorkerMachineID, &m.TelegramSentAt,
+		&m.CreatedAt, &m.ReplyTo, &m.Pinned, &resultRaw); err != nil {
 		return Message{}, err
 	}
 	if attRaw != "" {
@@ -468,6 +466,25 @@ func (s *Service) CompleteMessageAction(ctx context.Context, userID, msgID, acti
 	if actRaw != "" {
 		_ = json.Unmarshal([]byte(actRaw), &m.Actions)
 	}
+	m.Result = decodeResult(resultRaw)
+	return m, nil
+}
+
+func (s *Service) getMessage(ctx context.Context, userID, msgID string) (Message, error) {
+	m, err := scanMessage(s.d.DB.QueryRow(ctx, `SELECT `+messageColumns+` FROM dot_messages WHERE id = ? AND user_id = ?`, msgID, userID))
+	if errors.Is(err, sql.ErrNoRows) {
+		return Message{}, httpx.New(http.StatusNotFound, "not_found", "Сообщение не найдено")
+	}
+	return m, err
+}
+
+// CompleteMessageAction marks an inline action button on a message as done and persists it.
+func (s *Service) CompleteMessageAction(ctx context.Context, userID, msgID, actionID, doneText string) (Message, error) {
+	m, err := s.getMessage(ctx, userID, msgID)
+	if err != nil {
+		return Message{}, err
+	}
+
 	found := false
 	actionKind := ""
 	for i := range m.Actions {

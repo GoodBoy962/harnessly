@@ -2,6 +2,7 @@ package hlcli
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -61,6 +62,9 @@ func (c *cli) dot(args []string) error {
 		return usageErr("dot needs a subcommand: watch or report")
 	}
 	switch args[0] {
+	case "help", "-h", "--help":
+		c.out("%s\n", commandHelp["dot"])
+		return nil
 	case "watch":
 		text := strings.TrimSpace(strings.Join(args[1:], " "))
 		if text == "" {
@@ -83,6 +87,10 @@ func (c *cli) dot(args []string) error {
 }
 
 func (c *cli) dotReport(args []string) error {
+	if len(args) == 1 && (args[0] == "--help" || args[0] == "-h") {
+		c.out("%s\n", commandHelp["dot"])
+		return nil
+	}
 	f, err := parseFlags(args, map[string]string{
 		"summary":      "summary",
 		"s":            "summary",
@@ -95,6 +103,7 @@ func (c *cli) dotReport(args []string) error {
 		"watch-ref":    "watch-ref",
 		"watch-notes":  "watch-notes",
 		"doc":          "doc",
+		"result":       "result",
 		"state":        "state",
 		"watch-plan":   "watch-plan",
 		"watch-done":   "watch-done",
@@ -124,6 +133,18 @@ func (c *cli) dotReport(args []string) error {
 	}
 
 	var artifacts []map[string]any
+	if raw := f.values["result"]; raw != "" {
+		var result map[string]any
+		if len(raw) > 16<<10 || json.Unmarshal([]byte(raw), &result) != nil || result["kind"] == nil {
+			return usageErr("--result expects a JSON object with kind, up to 16 KiB")
+		}
+		if result["kind"] == "widget" {
+			if err := c.saveDotWidget(result, runID); err != nil {
+				return err
+			}
+		}
+		artifacts = append(artifacts, map[string]any{"kind": "dot_result", "result": result})
+	}
 	if raw := f.values["watch-plan"]; raw != "" {
 		var plan map[string]any
 		if len(raw) > 64<<10 || json.Unmarshal([]byte(raw), &plan) != nil || plan == nil {
@@ -217,5 +238,38 @@ func (c *cli) dotReport(args []string) error {
 		return nil
 	}
 	c.out("reported\n")
+	return nil
+}
+
+// saveDotWidget stores a generated fallback in the current worker chat's widget sandbox.
+// The hub report carries its identifier and no executable markup.
+func (c *cli) saveDotWidget(result map[string]any, runID string) error {
+	session := c.env.Session()
+	if session == "" {
+		return errNoPane
+	}
+	html, _ := result["html"].(string)
+	if strings.TrimSpace(html) == "" {
+		return usageErr("widget result needs HTML")
+	}
+	title, _ := result["title"].(string)
+	if strings.TrimSpace(title) == "" {
+		title = "Результат Дота"
+	}
+	css, _ := result["css"].(string)
+	js, _ := result["js"].(string)
+	sum := sha256.Sum256([]byte(runID))
+	widget, err := c.saveChatWidget(map[string]any{
+		"session": session, "kind": "html", "id": fmt.Sprintf("dot-%x", sum[:8]), "title": title,
+		"html": html, "css": css, "script": js, "data": result["data"],
+	})
+	if err != nil {
+		return err
+	}
+	result["widgetId"] = widget.ID
+	delete(result, "html")
+	delete(result, "css")
+	delete(result, "js")
+	delete(result, "data")
 	return nil
 }

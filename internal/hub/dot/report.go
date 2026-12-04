@@ -99,6 +99,10 @@ func applyReportArtifacts(rep *WorkerReport, artifacts []map[string]any, now tim
 	for _, a := range artifacts {
 		kind := strings.ToLower(strField(a, "kind"))
 		switch kind {
+		case "dot_result":
+			if raw, err := json.Marshal(a["result"]); err == nil && len(raw) <= 16<<10 {
+				rep.Result = decodeResult(string(raw))
+			}
 		case "watch_plan":
 			raw, _ := json.Marshal(a["plan"])
 			if len(raw) > 0 && len(raw) <= 64<<10 {

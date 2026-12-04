@@ -28,12 +28,48 @@ export interface IDotAction {
   payload?: string;
 }
 
+export interface IDotResult {
+  kind:
+    | 'ticket'
+    | 'deal'
+    | 'issue'
+    | 'mr'
+    | 'metric'
+    | 'alert'
+    | 'doc'
+    | 'message'
+    | 'choice'
+    | 'widget'
+    | 'digest';
+  title?: string;
+  subtitle?: string;
+  text?: string;
+  url?: string;
+  from?: string;
+  to?: string;
+  departure?: string;
+  arrival?: string;
+  duration?: string;
+  value?: string;
+  status?: string;
+  stages?: string[];
+  stage?: number;
+  points?: number[];
+  recipient?: string;
+  choices?: string[];
+  widgetId?: string;
+  topics?: { title: string; lines: string[] }[];
+}
+
 export interface IDotMessage {
+  result?: IDotResult;
   id: string;
   userId: string;
   role: 'dot' | 'user';
   body: string;
   stepNote?: string;
+  replyTo?: string;
+  pinned?: boolean;
   attachment?: IDotAttachment;
   actions?: IDotAction[];
   sourceKind: 'own' | 'external';
@@ -55,6 +91,7 @@ export interface IDotItemLink {
 }
 
 export interface IDotWatchItem {
+  paused?: boolean;
   id: string;
   kind: 'reminder' | 'case' | 'routine';
   parentId?: string;
@@ -70,7 +107,18 @@ export interface IDotWatchItem {
   links?: IDotItemLink[];
 }
 
+export interface IDotSource {
+  id: string;
+  name: string;
+  label: string;
+  enabled: boolean;
+  broken: boolean;
+}
+
 export interface IDotState {
+  pinnedMessages?: IDotMessage[];
+  activity?: string;
+  sources?: IDotSource[];
   paused: boolean;
   activeSlots: number;
   maxSlots: number;
@@ -96,8 +144,11 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 export const fetchDotState = (): Promise<IDotState> =>
   request<IDotState>('/api/dot/state', { method: 'GET' });
 
-export const sendDotMessage = (body: string): Promise<{ message: IDotMessage; runId: string }> =>
-  request('/api/dot/messages', { method: 'POST', body: JSON.stringify({ body }) });
+export const sendDotMessage = (
+  body: string,
+  replyTo?: string,
+): Promise<{ message: IDotMessage; reply?: IDotMessage; runId: string }> =>
+  request('/api/dot/messages', { method: 'POST', body: JSON.stringify({ body, replyTo }) });
 
 export const runDotAction = (
   messageId: string,
@@ -122,3 +173,18 @@ export const createDotWatchItem = (item: {
 
 export const deleteDotWatchItem = (id: string): Promise<void> =>
   request(`/api/dot/watch/${encodeURIComponent(id)}`, { method: 'DELETE' });
+
+export const pinDotMessage = (id: string, pinned: boolean): Promise<{ message: IDotMessage }> =>
+  request(`/api/dot/messages/${encodeURIComponent(id)}`, {
+    method: 'PATCH',
+    body: JSON.stringify({ pinned }),
+  });
+
+export const openDotMessage = (id: string): Promise<{ conversationId: string }> =>
+  request(`/api/dot/messages/${encodeURIComponent(id)}/open`, { method: 'POST' });
+
+export const updateDotSource = (id: string, action: string): Promise<{ sources: IDotSource[] }> =>
+  request(`/api/dot/sources/${encodeURIComponent(id)}`, { method: 'POST', body: JSON.stringify({ action }) });
+
+export const pauseDotWatch = (id: string, paused: boolean): Promise<IDotWatchItem> =>
+  request(`/api/dot/watch/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify({ paused }) });

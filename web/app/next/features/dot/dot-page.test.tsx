@@ -95,11 +95,14 @@ describe('DotPage', () => {
 
     expect(await screen.findByText('Починил гонку в TestStoreSync, тесты зелёные.')).toBeTruthy();
 
+    fireEvent.click(screen.getByLabelText('Меню сообщения'));
+    fireEvent.click(screen.getByLabelText('Действия с сообщением').querySelector('button')!);
     // Send user reply
     const input = screen.getByPlaceholderText('Написать Доту…');
     fireEvent.change(input, { target: { value: 'Спасибо, вливай' } });
     fireEvent.click(screen.getByLabelText('Отправить'));
     expect(await screen.findByText('Спасибо, вливай')).toBeTruthy();
+    expect(dotApi.sendDotMessage).toHaveBeenCalledWith('Спасибо, вливай', 'dm_1');
 
     // Click inline action
     fireEvent.click(screen.getByRole('button', { name: 'Влить !1184' }));

@@ -1,20 +1,25 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { CardReply } from '@/next/bindings/reply-field';
 import { ReplyMachine } from '@/next/features/composer/reply-field';
 import { chatTarget, openConversation } from '@/next/features/app-views/agents';
 import type { MachineId } from '@/next/protocol/v2';
 import Icon from '@/next/ui/icon';
 import {
-  createDotWatchItem,
   deleteDotWatchItem,
   fetchDotState,
+  openDotMessage,
+  pinDotMessage,
+  pauseDotWatch,
   runDotAction,
   sendDotMessage,
   setDotPaused,
+  updateDotSource,
   type IDotAttachment,
   type IDotMessage,
   type IDotState,
+  type IDotWatchItem,
 } from '@/next/features/dot/api';
+import { DotResultCard } from '@/next/features/dot/result-card';
 import '@/next/features/dot/dot.css';
 
 export interface IDotPageProps {
@@ -23,7 +28,7 @@ export interface IDotPageProps {
   machine?: MachineId | null;
 }
 
-type TPaneTab = 'detail' | 'watch' | 'tg';
+type TPaneTab = 'detail' | 'watch';
 
 const formatTime = (ms: number): string => {
   try {
@@ -51,10 +56,32 @@ const DotPage = ({ onOpenDrawer, machine = null }: IDotPageProps) => {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [draft, setDraft] = useState('');
+  const [replyTo, setReplyTo] = useState<IDotMessage | null>(null);
   const [sending, setSending] = useState(false);
   const [paneTab, setPaneTab] = useState<TPaneTab | null>(null);
   const [selectedAtt, setSelectedAtt] = useState<IDotAttachment | null>(null);
-  const [newWatchTitle, setNewWatchTitle] = useState('');
+  const [menu, setMenu] = useState<string | null>(null);
+  const [selection, setSelection] = useState<string[] | null>(null);
+  const feed = useRef<HTMLDivElement>(null);
+  const gesture = useRef<{ x: number; y: number; timer: number } | null>(null);
+  const atBottom = useRef(true);
+  useEffect(() => {
+    const escape = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setMenu(null);
+        setSelection(null);
+        setPaneTab(null);
+      }
+    };
+    window.addEventListener('keydown', escape);
+    return () => {
+      window.removeEventListener('keydown', escape);
+      if (gesture.current) window.clearTimeout(gesture.current.timer);
+    };
+  }, []);
+  useEffect(() => {
+    if (atBottom.current && feed.current) feed.current.scrollTop = feed.current.scrollHeight;
+  }, [state?.messages]);
   const [awaitingReplyUntil, setAwaitingReplyUntil] = useState(0);
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -108,15 +135,27 @@ const DotPage = ({ onOpenDrawer, machine = null }: IDotPageProps) => {
     };
   }, [fastPoll, awaitingReplyUntil]);
 
-  const handleSend = async () => {
-    const text = draft.trim();
+  useEffect(() => {
+    if (menu) document.getElementById(`dot-message-${menu}`)?.scrollIntoView?.({ block: 'center' });
+  }, [menu]);
+
+  const handleSend = async (value = draft, context = replyTo) => {
+    const text = value.trim();
     if (!text || sending) return;
     setSending(true);
     try {
-      const { message } = await sendDotMessage(text);
+      const { message, reply, runId } = await (context
+        ? sendDotMessage(text, context.id)
+        : sendDotMessage(text));
       setDraft('');
-      setAwaitingReplyUntil(Date.now() + 90_000);
-      setState((prev) => (prev ? { ...prev, messages: [...prev.messages, message] } : prev));
+      setReplyTo(null);
+      if (runId) atBottom.current = true;
+      setAwaitingReplyUntil(runId ? Date.now() + 90_000 : 0);
+      setState((prev) => {
+        if (!prev) return prev;
+        const earlier = prev.messages.filter((entry) => entry.id !== message.id && entry.id !== reply?.id);
+        return { ...prev, messages: [...earlier, message, ...(reply ? [reply] : [])] };
+      });
     } finally {
       setSending(false);
     }
@@ -150,17 +189,26 @@ const DotPage = ({ onOpenDrawer, machine = null }: IDotPageProps) => {
     setState((prev) => (prev ? { ...prev, paused } : prev));
   };
 
-  const handleAddWatch = async () => {
-    const title = newWatchTitle.trim();
-    if (!title) return;
-    const item = await createDotWatchItem({ kind: 'reminder', title });
-    setNewWatchTitle('');
-    setState((prev) => (prev ? { ...prev, watchItems: [item, ...prev.watchItems] } : prev));
-  };
-
   const handleRemoveWatch = async (id: string) => {
     await deleteDotWatchItem(id);
     setState((prev) => (prev ? { ...prev, watchItems: prev.watchItems.filter((w) => w.id !== id) } : prev));
+  };
+
+  const toggleWatch = async (item: IDotWatchItem) => {
+    try {
+      const updated = await pauseDotWatch(item.id, !item.paused);
+      setState(
+        (prev) =>
+          prev && {
+            ...prev,
+            watchItems: prev.watchItems.map((it) =>
+              it.id === item.id ? { ...it, ...updated, paused: Boolean(updated.paused) } : it,
+            ),
+          },
+      );
+    } catch {
+      setActionError('Не удалось изменить ожидание');
+    }
   };
 
   const openAttachment = (att: IDotAttachment) => {
@@ -169,354 +217,529 @@ const DotPage = ({ onOpenDrawer, machine = null }: IDotPageProps) => {
   };
 
   const messages = state?.messages ?? [];
+  const visible = messages.filter((m) => m.attachment?.kind !== 'scout_summary');
+  const today = new Date().toDateString();
+  const quietToday = !visible.some((m) => new Date(m.createdAt).toDateString() === today);
+  const pinned = state?.pinnedMessages ?? visible.filter((m) => m.pinned);
+  const sources = state?.sources ?? [];
   const watchItems = state?.watchItems ?? [];
+  const hasBroken = sources.some((source) => source.broken);
+  const changeSource = async (id: string, kind: string) => {
+    try {
+      const updated = await updateDotSource(id, kind);
+      setState((prev) => prev && { ...prev, sources: updated.sources });
+    } catch {
+      setActionError('Не удалось изменить источник');
+    }
+  };
+  const chooseReply = (message: IDotMessage) => {
+    setMenu(null);
+    setReplyTo(message);
+    document
+      .querySelector<HTMLElement>('.hx-dot__comp textarea, .hx-dot__comp [contenteditable="true"]')
+      ?.focus();
+  };
+  const cancelGesture = () => {
+    if (gesture.current) window.clearTimeout(gesture.current.timer);
+  };
+  const pin = async (m: IDotMessage) => {
+    setMenu(null);
+    try {
+      const { message } = await pinDotMessage(m.id, !m.pinned);
+      setState(
+        (prev) =>
+          prev && {
+            ...prev,
+            messages: prev.messages.map((entry) => (entry.id === m.id ? message : entry)),
+            pinnedMessages: [
+              ...(message.pinned ? [message] : []),
+              ...(prev.pinnedMessages ?? prev.messages.filter((entry) => entry.pinned)).filter(
+                (entry) => entry.id !== message.id,
+              ),
+            ],
+          },
+      );
+    } catch {
+      setActionError('Не удалось закрепить сообщение');
+    }
+  };
+  const open = async (m: IDotMessage) => {
+    setMenu(null);
+    try {
+      const { conversationId } = await openDotMessage(m.id);
+      const chat = chatTarget(`chat:${conversationId}`);
+      if (chat) openConversation(chat);
+    } catch {
+      setActionError('Не удалось открыть чат');
+    }
+  };
+  const action = (m: IDotMessage, act: NonNullable<IDotMessage['actions']>[number]) => {
+    setMenu(null);
+    if (act.kind === 'open_chat' && m.workerChatId) {
+      const chat = chatTarget(`chat:${m.workerChatId}`);
+      if (chat) openConversation(chat);
+    } else if (act.kind === 'open_pane' && m.attachment) {
+      openAttachment(m.attachment);
+    } else if (act.kind === 'edit') {
+      chooseReply(m);
+      setDraft(act.payload || '');
+    } else {
+      void handleAction(m, act.id, act.doneText);
+    }
+  };
 
   return (
     <div className="hx-dot" data-testid="dot-page">
-      <section className="hx-dot__chat">
-        <header className="hx-dot__head">
-          {onOpenDrawer && (
+      <header className="hx-dot__head hx-dot__column">
+        {onOpenDrawer && (
+          <button className="hx-dot__ib hx-dot__menu" type="button" aria-label="Меню" onClick={onOpenDrawer}>
+            <Icon name="menu" size="sm" />
+          </button>
+        )}
+        <b>{selection ? `Выбрано ${selection.length}` : 'Дот'}</b>
+        {selection ? (
+          <>
             <button
               type="button"
-              className="hx-dot__ib hx-dot__menu"
-              onClick={onOpenDrawer}
-              aria-label="Меню"
+              onClick={() => {
+                void navigator.clipboard?.writeText(
+                  visible
+                    .filter((m) => selection.includes(m.id))
+                    .map((m) => m.body)
+                    .join('\n'),
+                );
+                setSelection(null);
+              }}
             >
-              <Icon name="menu" size="sm" />
+              Копировать
             </button>
-          )}
-          <div className="hx-dot__title">Дот</div>
-          <div className="hx-dot__head-acts">
-            <button
-              type="button"
-              className="hx-dot__ib"
-              data-on={paneTab === 'watch'}
-              onClick={() => setPaneTab((p) => (p === 'watch' ? null : 'watch'))}
-              title="На контроле"
-              aria-label="На контроле"
-            >
-              <Icon name="clock" size="sm" />
+            <button type="button" onClick={() => setSelection(null)}>
+              Отмена
             </button>
-            <button
-              type="button"
-              className="hx-dot__ib"
-              data-on={paneTab === 'tg'}
-              onClick={() => setPaneTab((p) => (p === 'tg' ? null : 'tg'))}
-              title="Telegram"
-              aria-label="Telegram"
-            >
-              <Icon name="send" size="sm" />
-            </button>
-          </div>
-        </header>
+          </>
+        ) : (
+          <button
+            type="button"
+            className="hx-dot__watch-button"
+            aria-label="На контроле"
+            aria-expanded={paneTab === 'watch'}
+            onClick={() => setPaneTab('watch')}
+          >
+            Что отслеживаю{hasBroken && <i aria-label="Есть ошибки" />}
+          </button>
+        )}
+      </header>
 
-        <div className="hx-dot__feed">
-          {loading && <div className="hx-dot__empty">Загружаем…</div>}
-          {!loading && error && <div className="hx-dot__empty">{error}</div>}
-          {actionError && <div className="hx-dot__empty">{actionError}</div>}
-          {!loading && !error && messages.length === 0 && (
-            <div className="hx-dot__empty">
-              <b>Тихо</b>
-              Напишу сюда или в Telegram, только если появится что-то действительно важное.
-            </div>
-          )}
-
-          {messages.map((m, idx) => {
-            const prev = messages[idx - 1];
-            const showTime = !prev || m.createdAt - prev.createdAt > 10 * 60_000;
+      <div
+        className="hx-dot__feed"
+        ref={feed}
+        onScroll={(e) => {
+          const el = e.currentTarget;
+          atBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 72;
+        }}
+      >
+        <div className="hx-dot__column hx-dot__stream">
+          {loading && <p className="hx-dot__muted">Загрузка…</p>}
+          {error && <p role="alert">{error}</p>}
+          {!loading && !error && !visible.length && <p className="hx-dot__muted">Пока тихо</p>}
+          {visible.map((m, n) => {
+            const previous = visible[n - 1];
+            const timeBreak = !previous || m.createdAt - previous.createdAt >= 15 * 60_000;
+            const own = m.role === 'user';
+            const selected = selection?.includes(m.id);
+            const opened = menu === m.id;
+            const primary =
+              m.actions?.find((a) => !a.done && a.primary) ??
+              m.actions?.find((a) => !a.done && a.kind !== 'dismiss');
+            const completed = m.actions?.find((a) => a.done && a.doneText);
+            const firstSentence = !own && /^([^.!?]{1,28}[.!?])\s(.+)/s.exec(m.body);
+            const url = m.attachment?.meta?.url;
+            const lastUser = visible
+              .slice(0, n)
+              .filter((entry) => entry.role === 'user')
+              .at(-1);
+            const quote =
+              m.replyTo &&
+              (own || lastUser?.id !== m.replyTo) &&
+              visible.find((entry) => entry.id === m.replyTo);
             return (
-              <div key={m.id} className="hx-dot__group">
-                {showTime && (
-                  <div className="hx-dot__daysep">
-                    <span>{formatTime(m.createdAt)}</span>
+              <div key={m.id} className="hx-dot__group" data-open={opened}>
+                {timeBreak && (
+                  <div className="hx-dot__time">
+                    {previous &&
+                    new Date(previous.createdAt).toDateString() === new Date(m.createdAt).toDateString()
+                      ? formatTime(m.createdAt)
+                      : formatWake(m.createdAt)}
                   </div>
                 )}
-                {m.role === 'user' ? (
-                  <div className="hx-dot__me">{m.body}</div>
-                ) : (
-                  <>
-                    {m.stepNote && (
-                      <div className="hx-dot__step">
-                        <span className="hx-dot__step-ok">
-                          <Icon name="check" size="sm" />
-                        </span>
-                        <span>{m.stepNote}</span>
-                      </div>
-                    )}
-                    <p className="hx-dot__msg">{m.body}</p>
-                    {m.attachment?.kind === 'doc' && m.attachment.meta?.url?.startsWith('https://') && (
-                      <a className="hx-dot__ab" href={m.attachment.meta.url} target="_blank" rel="noreferrer">
-                        {m.attachment.title}
+                <article
+                  id={`dot-message-${m.id}`}
+                  className={`hx-dot__row ${own ? 'hx-dot__row--own' : ''}`}
+                  data-selected={selected}
+                  onContextMenu={(e) => {
+                    e.preventDefault();
+                    setMenu(m.id);
+                  }}
+                  onDoubleClick={() => chooseReply(m)}
+                  onPointerDown={(e) => {
+                    if (e.pointerType === 'mouse') return;
+                    cancelGesture();
+                    gesture.current = {
+                      x: e.clientX,
+                      y: e.clientY,
+                      timer: window.setTimeout(() => setMenu(m.id), 500),
+                    };
+                  }}
+                  onPointerMove={(e) => {
+                    const start = gesture.current;
+                    if (start && (Math.abs(e.clientX - start.x) > 10 || Math.abs(e.clientY - start.y) > 10))
+                      cancelGesture();
+                  }}
+                  onPointerUp={(e) => {
+                    const start = gesture.current;
+                    cancelGesture();
+                    gesture.current = null;
+                    if (start && start.x - e.clientX > 56 && Math.abs(start.y - e.clientY) < 40)
+                      chooseReply(m);
+                  }}
+                  onPointerCancel={() => {
+                    cancelGesture();
+                    gesture.current = null;
+                  }}
+                >
+                  {selection && (
+                    <input
+                      type="checkbox"
+                      aria-label="Выделить сообщение"
+                      checked={selected}
+                      onChange={(e) =>
+                        setSelection(
+                          e.target.checked ? [...selection, m.id] : selection.filter((id) => id !== m.id),
+                        )
+                      }
+                    />
+                  )}
+                  {!own && (!previous || previous.role !== 'dot' || timeBreak) && (
+                    <span className="hx-dot__author">
+                      <i />
+                      Дот
+                    </span>
+                  )}
+                  <div className="hx-dot__bubble">
+                    {quote && (
+                      <a className="hx-dot__quote" href={`#dot-message-${quote.id}`}>
+                        {quote.body}
                       </a>
                     )}
-                    {m.attachment && m.attachment.kind !== 'doc' && m.attachment.kind !== 'scout_summary' && (
-                      <button
-                        type="button"
-                        className="hx-dot__att"
-                        data-tone={m.attachment.tone ?? 'draft'}
-                        onClick={() => openAttachment(m.attachment!)}
-                      >
-                        {(m.attachment.lines?.length || m.attachment.preview) && (
-                          <div className="hx-dot__att-pv">
-                            {m.attachment.lines?.length ? (
-                              m.attachment.lines.map((ln, i) => <div key={i}>{ln}</div>)
-                            ) : (
-                              <div className="hx-dot__att-draft">{m.attachment.preview}</div>
-                            )}
-                          </div>
-                        )}
-                        <div className="hx-dot__att-m">
-                          <span className="hx-dot__att-ic">
-                            <Icon name={m.attachment.icon ?? 'file-text'} size="sm" />
-                          </span>
-                          <span className="hx-dot__att-t">
-                            <b>{m.attachment.title}</b>
-                            {m.attachment.subtitle && <small>{m.attachment.subtitle}</small>}
-                          </span>
-                          <Icon name="panel-right" size="sm" />
-                        </div>
-                      </button>
-                    )}
-                    {m.attachment?.kind === 'scout_summary' &&
-                      m.actions &&
-                      m.actions.some((action) => !action.done) && (
-                        <details className="hx-dot__scout-menu">
-                          <summary className="hx-dot__ab" aria-label="Действия с опросами">
-                            ⋯
-                          </summary>
-                          <div className="hx-dot__acts">
-                            {m.actions
-                              .filter((action) => !action.done)
-                              .map((action) => (
-                                <button
-                                  key={action.id}
-                                  type="button"
-                                  className="hx-dot__ab"
-                                  disabled={busyAction === `${m.id}:${action.id}`}
-                                  onClick={() => void handleAction(m, action.id)}
-                                >
-                                  {action.label}
-                                </button>
-                              ))}
-                          </div>
-                        </details>
+                    <p>
+                      {firstSentence ? (
+                        <>
+                          <strong>{firstSentence[1]}</strong> {firstSentence[2]}
+                        </>
+                      ) : (
+                        m.body
                       )}
-                    {m.attachment?.kind !== 'scout_summary' && m.actions && m.actions.length > 0 && (
-                      <div className="hx-dot__acts">
-                        {m.actions.map((act) =>
-                          act.done ? (
-                            <span key={act.id} className="hx-dot__done">
-                              <Icon name="check" size="sm" />
-                              {act.doneText || act.label}
-                            </span>
-                          ) : (
-                            <button
-                              key={act.id}
-                              type="button"
-                              className="hx-dot__ab"
-                              data-primary={act.primary ? 'true' : undefined}
-                              disabled={busyAction === `${m.id}:${act.id}`}
-                              onClick={() => {
-                                if (act.kind === 'open_chat' && m.workerChatId) {
-                                  const chat = chatTarget(`chat:${m.workerChatId}`);
-                                  if (chat) openConversation(chat);
-                                } else if (act.kind === 'open_pane' && m.attachment) {
-                                  openAttachment(m.attachment);
-                                } else if (act.kind === 'edit') {
-                                  setDraft(act.payload || `Поправь: ${m.body.slice(0, 60)}`);
-                                } else if (act.kind === 'copy' && m.attachment?.preview) {
-                                  void navigator.clipboard?.writeText(m.attachment.preview);
-                                  void handleAction(m, act.id, act.doneText);
-                                } else {
-                                  void handleAction(m, act.id, act.doneText);
-                                }
-                              }}
-                            >
-                              {busyAction === `${m.id}:${act.id}`
-                                ? act.kind === 'start_task'
-                                  ? 'Запускаю…'
-                                  : 'Отправляю…'
-                                : act.label}
-                            </button>
-                          ),
-                        )}
-                      </div>
+                    </p>
+                    {m.telegramSentAt && <span className="hx-dot__muted">Продублировано в Telegram</span>}
+                    {m.result ? (
+                      <DotResultCard
+                        result={m.result}
+                        onChoice={(value) => void handleSend(value, m)}
+                        workerChatId={m.workerChatId}
+                        workerMachineId={m.workerMachineId}
+                      />
+                    ) : m.attachment?.kind === 'doc' && url?.startsWith('https://') ? (
+                      <DotResultCard
+                        result={{ kind: 'doc', title: m.attachment.title, url }}
+                        onChoice={() => {}}
+                      />
+                    ) : (
+                      m.attachment && (
+                        <button type="button" onClick={() => openAttachment(m.attachment!)}>
+                          {m.attachment.title}
+                        </button>
+                      )
                     )}
-                  </>
-                )}
+                    {completed ? (
+                      <span className="hx-dot__muted">{completed.doneText}</span>
+                    ) : (
+                      primary && (
+                        <button
+                          type="button"
+                          className="hx-dot__action"
+                          disabled={busyAction === `${m.id}:${primary.id}`}
+                          onClick={() => action(m, primary)}
+                        >
+                          {primary.label}
+                        </button>
+                      )
+                    )}
+                  </div>
+                  {!selection && (
+                    <div className="hx-dot__tools">
+                      <button
+                        className="hx-dot__ib"
+                        type="button"
+                        aria-label="Ответить"
+                        onClick={() => chooseReply(m)}
+                      >
+                        ↩
+                      </button>
+                      <button
+                        className="hx-dot__ib"
+                        type="button"
+                        aria-label="Меню сообщения"
+                        aria-expanded={opened}
+                        onClick={() => setMenu(opened ? null : m.id)}
+                      >
+                        ⋯
+                      </button>
+                    </div>
+                  )}
+                  {opened && (
+                    <>
+                      <button
+                        className="hx-dot__scrim"
+                        type="button"
+                        aria-label="Закрыть меню"
+                        onClick={() => setMenu(null)}
+                      />
+                      <div className="hx-dot__context" aria-label="Действия с сообщением">
+                        <button type="button" onClick={() => chooseReply(m)}>
+                          Ответить
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            void navigator.clipboard?.writeText(m.body);
+                            setMenu(null);
+                          }}
+                        >
+                          Копировать
+                        </button>
+                        <button type="button" onClick={() => void pin(m)}>
+                          {m.pinned ? 'Открепить' : 'Закрепить'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSelection([m.id]);
+                            setMenu(null);
+                          }}
+                        >
+                          Выделить
+                        </button>
+                        <button type="button" onClick={() => void open(m)}>
+                          Открыть в чате
+                        </button>
+                        {m.actions?.some((a) => !a.done) && <hr />}
+                        {m.actions
+                          ?.filter((a) => !a.done)
+                          .map((a) => (
+                            <button type="button" key={a.id} onClick={() => action(m, a)}>
+                              {a.label}
+                            </button>
+                          ))}
+                      </div>
+                    </>
+                  )}
+                </article>
               </div>
             );
           })}
+          {!loading && !error && quietToday && visible.length > 0 && (
+            <p className="hx-dot__muted">Сегодня тихо</p>
+          )}
         </div>
-
-        <div className="hx-dot__comp">
-          {/* The product's own field (the chat's composer, with the machine's voice), not a look-alike of it. */}
-          <ReplyMachine.Provider value={machine}>
-            <CardReply
-              value={draft}
-              onChange={setDraft}
-              busy={sending}
-              placeholder="Написать Доту…"
-              onSend={() => void handleSend()}
-              sendLabel="Отправить"
-            />
-          </ReplyMachine.Provider>
-          <div className="hx-dot__comp-row">
+      </div>
+      <footer className="hx-dot__comp hx-dot__column">
+        {replyTo && (
+          <div className="hx-dot__reply">
+            <span>{replyTo.body}</span>
             <button
+              className="hx-dot__ib"
               type="button"
-              className="hx-dot__model"
-              onClick={() => setPaneTab((p) => (p === 'watch' ? null : 'watch'))}
+              aria-label="Отменить ответ"
+              onClick={() => setReplyTo(null)}
             >
-              <i className="hx-dot__star">✺</i>
-              <span>{state?.paused ? 'Дот на паузе' : fastPoll ? 'Дот проверяет…' : 'Дот'}</span>
+              ×
             </button>
           </div>
-        </div>
-      </section>
+        )}
+        <ReplyMachine.Provider value={machine}>
+          <CardReply
+            value={draft}
+            onChange={setDraft}
+            busy={sending}
+            placeholder="Написать Доту…"
+            onSend={() => void handleSend()}
+            sendLabel="Отправить"
+          />
+        </ReplyMachine.Provider>
+        {actionError && <p role="alert">{actionError}</p>}
+        {fastPoll && !state?.paused && (
+          <p role="status" className="hx-dot__muted">
+            {state?.activity || 'Дот работает…'}
+          </p>
+        )}
+      </footer>
 
       {paneTab && (
-        <aside className="hx-dot__rs" aria-label="Боковая панель Дота">
-          <div className="hx-dot__lh">
-            <div className="hx-dot__lhtabs">
-              {selectedAtt && (
-                <button
-                  type="button"
-                  className="hx-dot__lht"
-                  data-on={paneTab === 'detail'}
-                  onClick={() => setPaneTab('detail')}
-                >
-                  <Icon name={selectedAtt.icon ?? 'file-text'} size="sm" />
-                  <span>Детали</span>
-                </button>
-              )}
+        <div className="hx-dot__sheet-layer">
+          <button
+            className="hx-dot__scrim"
+            type="button"
+            aria-label="Закрыть лист"
+            onClick={() => setPaneTab(null)}
+          />
+          <aside className="hx-dot__sheet" aria-label={paneTab === 'watch' ? 'Что отслеживаю' : 'Детали'}>
+            <header>
+              <b>{paneTab === 'watch' ? 'Что отслеживаю' : selectedAtt?.title}</b>
               <button
                 type="button"
-                className="hx-dot__lht"
-                data-on={paneTab === 'watch'}
-                onClick={() => setPaneTab('watch')}
+                className="hx-dot__ib"
+                aria-label="Закрыть"
+                onClick={() => setPaneTab(null)}
               >
-                <Icon name="clock" size="sm" />
-                <span>На контроле</span>
+                ×
               </button>
-              <button
-                type="button"
-                className="hx-dot__lht"
-                data-on={paneTab === 'tg'}
-                onClick={() => setPaneTab('tg')}
-              >
-                <Icon name="send" size="sm" />
-                <span>TG</span>
-              </button>
-            </div>
-            <span className="hx-dot__sp" />
-            <button
-              type="button"
-              className="hx-dot__ib"
-              onClick={() => setPaneTab(null)}
-              aria-label="Закрыть"
-            >
-              <Icon name="x" size="sm" />
-            </button>
-          </div>
-
-          <div className="hx-dot__lb">
-            {paneTab === 'detail' && selectedAtt && (
+            </header>
+            {paneTab === 'detail' ? (
+              <div>
+                {selectedAtt?.preview}
+                {selectedAtt?.lines?.map((line) => (
+                  <p key={line}>{line}</p>
+                ))}
+              </div>
+            ) : (
               <>
-                <div className="hx-dot__pcard">
-                  <b>{selectedAtt.title}</b>
-                  {selectedAtt.subtitle && <small>{selectedAtt.subtitle}</small>}
-                </div>
-                {selectedAtt.detailCode && <pre className="hx-dot__code">{selectedAtt.detailCode}</pre>}
-                {selectedAtt.detailRows && selectedAtt.detailRows.length > 0 && (
-                  <div className="hx-dot__tbl">
-                    {selectedAtt.detailRows.map((r, i) => (
-                      <div key={i} style={{ display: 'contents' }}>
-                        <span>{r.label}</span>
-                        <b>{r.value}</b>
+                <section>
+                  <h2>Источники</h2>
+                  {sources.map((source) => (
+                    <div className="hx-dot__sheet-row" key={source.id}>
+                      <div>
+                        <span>
+                          {source.name} · {source.label}
+                        </span>
+                        {source.broken && <p className="hx-dot__muted">Источник не отвечает</p>}
                       </div>
-                    ))}
-                  </div>
-                )}
-              </>
-            )}
-
-            {paneTab === 'watch' && (
-              <>
-                <div className="hx-dot__add">
-                  <input
-                    value={newWatchTitle}
-                    onChange={(e) => setNewWatchTitle(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter') void handleAddWatch();
-                    }}
-                    placeholder="Добавить напоминание…"
-                  />
-                  <button type="button" className="hx-dot__ab" onClick={() => void handleAddWatch()}>
-                    Добавить
-                  </button>
-                </div>
-                {watchItems.length === 0 && (
-                  <div className="hx-dot__pcard">
-                    <small>Пока ничего не стоит на контроле.</small>
-                  </div>
-                )}
-                {watchItems.map((it) => (
-                  <div key={it.id} className="hx-dot__pcard">
-                    <div className="hx-dot__pcard-top">
-                      <b>{it.title}</b>
                       <button
                         type="button"
-                        className={it.expectation || it.kind === 'routine' ? 'hx-dot__ab' : 'hx-dot__ib'}
-                        onClick={() => void handleRemoveWatch(it.id)}
-                        aria-label={
-                          it.expectation
-                            ? 'Отменить ожидание'
-                            : it.kind === 'routine'
-                              ? 'Поставить задачу на паузу'
-                              : 'Удалить'
+                        className="hx-dot__switch"
+                        role="switch"
+                        aria-label={source.label}
+                        aria-checked={source.enabled}
+                        onClick={() =>
+                          void changeSource(source.id, source.enabled ? 'scout_off' : 'scout_on')
                         }
                       >
-                        {it.expectation ? (
-                          'Отменить'
-                        ) : it.kind === 'routine' ? (
-                          'Пауза'
-                        ) : (
-                          <Icon name="x" size="sm" />
-                        )}
+                        <i />
                       </button>
+                      <details>
+                        <summary aria-label="Частота опроса">⋯</summary>
+                        <button type="button" onClick={() => void changeSource(source.id, 'scout_faster')}>
+                          Чаще
+                        </button>
+                        <button type="button" onClick={() => void changeSource(source.id, 'scout_slower')}>
+                          Реже
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setPaneTab(null);
+                            setDraft(`Сузь ${source.name}: `);
+                          }}
+                        >
+                          Сузить
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setPaneTab(null);
+                            void handleSend(`Перезапусти ${source.name}`, null);
+                          }}
+                        >
+                          Попробовать ещё
+                        </button>
+                      </details>
                     </div>
-                    <small>
-                      {it.expectation
-                        ? 'Ожидание'
-                        : it.kind === 'routine'
-                          ? 'Регулярная задача'
-                          : it.kind === 'case'
-                            ? 'Дело'
-                            : 'Будильник'}
-                      {it.expectation && it.expiresAt ? ` · до ${formatWake(it.expiresAt)}` : ''}
-                      {it.wakeAt ? ` · ${formatWake(it.wakeAt)}` : ''}
-                      {it.externalRef ? ` · ${it.externalRef}` : ''}
-                    </small>
-                    {it.notes && <small>{it.notes}</small>}
-                  </div>
-                ))}
-                <button type="button" className="hx-dot__ab" onClick={() => void handleTogglePause()}>
+                  ))}
+                </section>
+                <section>
+                  <h2>Ожидания</h2>
+                  {watchItems
+                    .filter((it) => it.kind !== 'routine')
+                    .map((it) => (
+                      <div className="hx-dot__sheet-row" key={it.id}>
+                        <span>{it.title}</span>
+                        {it.expectation && (
+                          <button
+                            type="button"
+                            className="hx-dot__switch"
+                            role="switch"
+                            aria-label={it.title}
+                            aria-checked={!it.paused}
+                            onClick={() => void toggleWatch(it)}
+                          >
+                            <i />
+                          </button>
+                        )}
+                        <details>
+                          <summary aria-label="Действия с ожиданием">⋯</summary>
+                          <button type="button" onClick={() => void handleRemoveWatch(it.id)}>
+                            Отменить
+                          </button>
+                        </details>
+                      </div>
+                    ))}
+                </section>
+                <section>
+                  <h2>Регулярные задачи</h2>
+                  {watchItems
+                    .filter((it) => it.kind === 'routine')
+                    .map((it) => (
+                      <div className="hx-dot__sheet-row" key={it.id}>
+                        <span>{it.title}</span>
+                        <button
+                          type="button"
+                          className="hx-dot__switch"
+                          role="switch"
+                          aria-label={it.title}
+                          aria-checked={!it.paused}
+                          onClick={() => void toggleWatch(it)}
+                        >
+                          <i />
+                        </button>
+                      </div>
+                    ))}
+                </section>
+                {pinned.length > 0 && (
+                  <section>
+                    <h2>Закреплённое</h2>
+                    {pinned.map((m) => (
+                      <div key={m.id} className="hx-dot__pinned">
+                        <a href={`#dot-message-${m.id}`} onClick={() => setPaneTab(null)}>
+                          {m.body}
+                        </a>
+                        {m.result && (
+                          <DotResultCard
+                            result={m.result}
+                            onChoice={(value) => void handleSend(value, m)}
+                            workerChatId={m.workerChatId}
+                            workerMachineId={m.workerMachineId}
+                          />
+                        )}
+                      </div>
+                    ))}
+                  </section>
+                )}
+                <button type="button" onClick={() => void handleTogglePause()}>
                   {state?.paused ? 'Включить Дот' : 'Поставить Дот на паузу'}
                 </button>
               </>
             )}
-
-            {paneTab === 'tg' && (
-              <div className="hx-dot__pcard">
-                <b>Telegram-доставка</b>
-                <small>
-                  Срочные напоминания и важные итоги Дот дублирует коротким сообщением в Telegram — даже если
-                  ноутбук закрыт.
-                </small>
-              </div>
-            )}
-          </div>
-        </aside>
+          </aside>
+        </div>
       )}
     </div>
   );

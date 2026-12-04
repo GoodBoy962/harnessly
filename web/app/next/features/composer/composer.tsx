@@ -47,7 +47,7 @@ import type {
   Recording,
 } from '@/next/features/composer/types';
 import useKeyboardInset from '@/next/features/composer/use-keyboard-inset';
-import { RoundButton } from '@/next/ui/button';
+import { Button, RoundButton } from '@/next/ui/button';
 import { useFieldValue } from '@/next/ui/use-field-value';
 import { useFieldEdges, useFitField } from '@/next/ui/use-fit-field';
 import { boxOf, canAnimate, claimEdit, FLIGHT_EASE, FLIGHT_MS, launchFrom } from '@/next/ui/flight';
@@ -208,6 +208,8 @@ export interface IComposerProps {
   ready?: boolean;
   /** What the send button says where it is not a message (a review's «Спросить агента»). */
   sendLabel?: string;
+  /** Visible label while the submitted message waits for its machine. */
+  sendStatus?: string;
   /** The host is sending what the field holds (a design being made): the send button spins and nothing goes twice. */
   sending?: boolean;
 }
@@ -932,20 +934,26 @@ const Composer = (props: IComposerProps) => {
                 onClick={() => stop.run('stop', props.onStop)}
               />
             )}
-            {(!working || hasContent) && (
-              <RoundButton
-                icon="arrow-up"
-                variant="accent"
-                label={
-                  working
-                    ? t('next.composer.queueTip', { mod: QUEUE_MOD })
-                    : (props.sendLabel ?? t('next.composer.send'))
-                }
-                keys={['↵']}
-                busy={props.sending}
-                disabled={!canSend && !props.sending}
-                onClick={() => submit('now')}
-              />
+            {props.sendStatus ? (
+              <Button variant="primary" size="sm" className="hx-composer__send-status" disabled>
+                {props.sendStatus}
+              </Button>
+            ) : (
+              (!working || hasContent) && (
+                <RoundButton
+                  icon="arrow-up"
+                  variant="accent"
+                  label={
+                    working
+                      ? t('next.composer.queueTip', { mod: QUEUE_MOD })
+                      : (props.sendLabel ?? t('next.composer.send'))
+                  }
+                  keys={['↵']}
+                  busy={props.sending}
+                  disabled={!canSend && !props.sending}
+                  onClick={() => submit('now')}
+                />
+              )
             )}
           </div>
         )}

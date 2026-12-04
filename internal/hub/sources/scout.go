@@ -90,11 +90,13 @@ func (s *Service) ScoutOptions(ctx context.Context, owner, id string, version in
 		return nil, err
 	}
 	names := make([]string, 0, len(specs))
+	server := mcpconn.Server{Name: c.Name}
 	for _, spec := range specs {
 		names = append(names, spec.Name)
+		server.Tools = append(server.Tools, mcpconn.Tool{Name: spec.Name, Description: spec.Description})
 	}
 	var out []ScoutOption
-	for _, p := range mcpconn.PresetsFor(mcpconn.Server{}, names) {
+	for _, p := range mcpconn.PresetsFor(server, names) {
 		if p.Webhook == nil && !slices.ContainsFunc(p.Params, func(param mcpconn.PresetParam) bool { return param.Secret }) {
 			out = append(out, ScoutOption{ID: "preset:" + p.ID, Label: p.NameRu, PresetParams: p.Params, preset: &p})
 		}
@@ -108,14 +110,14 @@ func (s *Service) ScoutOptions(ctx context.Context, owner, id string, version in
 		return nil, err
 	}
 	for _, candidate := range candidates {
-		if !candidate.Fits || !candidate.ReadOnly || candidate.Excluded {
+		if !candidate.Fits || !candidate.ReadOnly || candidate.Excluded || scoutDirectory(candidate.Tool) {
 			continue
 		}
 		id := "tool:" + candidate.Tool
 		if candidate.Gateway != nil && candidate.Gateway.Server != "" {
 			id += "@" + candidate.Gateway.Server
 		}
-		out = append(out, ScoutOption{ID: id, Label: candidate.LabelRu, Description: candidate.Description, Arguments: candidate.Args, candidate: candidate})
+		out = append(out, ScoutOption{ID: id, Label: scoutToolLabel(candidate.Tool, candidate.LabelRu), Description: candidate.Description, Arguments: candidate.Args, candidate: candidate})
 		if len(out) >= 5 {
 			break
 		}
@@ -325,8 +327,8 @@ func (s *Service) ScoutAction(ctx context.Context, owner, id, action string) err
 	if err != nil {
 		return err
 	}
-	if action == "scout_off" {
-		if err := s.SetSourceEnabled(ctx, id, false); err != nil {
+	if action == "scout_off" || action == "scout_on" {
+		if err := s.SetSourceEnabled(ctx, id, action == "scout_on"); err != nil {
 			return err
 		}
 		s.syncOwner(ctx, owner)

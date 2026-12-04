@@ -3798,6 +3798,43 @@
         }
       ]
     },
+    "dot_case_entities": {
+      "columns": [
+        {
+          "name": "item_id",
+          "type": "text",
+          "notNull": true
+        },
+        {
+          "name": "ref",
+          "type": "text",
+          "notNull": true
+        },
+        {
+          "name": "connection_id",
+          "type": "text",
+          "notNull": true
+        },
+        {
+          "name": "snapshot",
+          "type": "text",
+          "notNull": true
+        },
+        {
+          "name": "closed",
+          "type": "integer",
+          "notNull": true
+        },
+        {
+          "name": "checked_at",
+          "type": "bigint",
+          "notNull": true
+        }
+      ],
+      "primaryKey": [
+        "item_id"
+      ]
+    },
     "dot_expectation_events": {
       "columns": [
         {
@@ -4050,6 +4087,18 @@
           "name": "created_at",
           "type": "bigint",
           "notNull": true
+        },
+        {
+          "name": "reply_to",
+          "type": "text"
+        },
+        {
+          "name": "pinned",
+          "type": "integer"
+        },
+        {
+          "name": "result_json",
+          "type": "text"
         }
       ],
       "primaryKey": [

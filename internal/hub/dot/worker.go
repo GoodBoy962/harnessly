@@ -21,6 +21,11 @@ const opConversationsStart = "conversations.start"
 
 // Run runs the hub-side Dot alarm, cleanup, timeout-reap, and worker dispatch loop until ctx is canceled.
 func (s *Service) Run(ctx context.Context) {
+	startup, cancel := context.WithTimeout(ctx, 25*time.Second)
+	if err := s.compactQueuedDeltas(startup); err != nil && ctx.Err() == nil {
+		s.d.Log.Warn("dot could not compact the existing queue", "error", err)
+	}
+	cancel()
 	t := time.NewTicker(TickEvery)
 	defer t.Stop()
 	for {
@@ -35,6 +40,7 @@ func (s *Service) Run(ctx context.Context) {
 
 // Tick executes one pass: reap timed-out workers, clean expired reminders, fire due alarms, and dispatch queued runs.
 func (s *Service) Tick(ctx context.Context) {
+	s.checkCaseEntities(ctx)
 	if err := s.ReapTimeouts(ctx); err != nil && ctx.Err() == nil {
 		s.d.Log.Warn("dot reap timeouts failed", "error", err)
 	}
@@ -222,25 +228,11 @@ func (s *Service) FireDueAlarms(ctx context.Context) error {
 
 // DispatchQueued starts queued Dot worker runs respecting MaxActiveSlotsPerUser (2) and connected machines.
 func (s *Service) DispatchQueued(ctx context.Context) error {
-	rows, err := s.d.DB.Query(ctx, `SELECT id, user_id, trigger_kind, source_kind, safety_mode, dedupe_key, prompt_context, watch_item_id
-		FROM dot_worker_runs WHERE status = ? ORDER BY created_at ASC LIMIT 20`, RunQueued)
+	queued, err := s.queuedWorkers(ctx)
 	if err != nil {
 		return err
 	}
-	var queued []WorkerRun
-	for rows.Next() {
-		var r WorkerRun
-		if err := rows.Scan(&r.ID, &r.UserID, &r.TriggerKind, &r.SourceKind, &r.SafetyMode, &r.DedupeKey, &r.PromptContext, &r.WatchItemID); err != nil {
-			rows.Close()
-			return err
-		}
-		queued = append(queued, r)
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return err
-	}
-	for _, r := range queued {
+	for i, r := range queued {
 		paused, err := s.IsPaused(ctx, r.UserID)
 		if err != nil || paused {
 			continue
@@ -267,6 +259,13 @@ func (s *Service) DispatchQueued(ctx context.Context) error {
 		if machineID == "" {
 			continue
 		}
+		if r.TriggerKind == TriggerDelta {
+			r, err = s.batchQueuedDelta(ctx, r, queued[i+1:])
+			if err != nil {
+				s.d.Log.Warn("dot could not batch deltas", "run", r.ID, "error", err)
+				continue
+			}
+		}
 		if err := s.startRunOnMachine(ctx, r, machineID); err != nil {
 			s.d.Log.Warn("dot worker start failed", "run", r.ID, "machine", machineID, "error", err)
 		}
@@ -287,6 +286,10 @@ func (s *Service) startRunOnMachine(ctx context.Context, run WorkerRun, machineI
 	nowTime := s.d.Now()
 	now := store.Ms(nowTime)
 	timeout := WorkerTimeout
+	var daily scoutTarget
+	if run.TriggerKind == TriggerScout && json.Unmarshal([]byte(run.PromptContext), &daily) == nil && len(daily.Daily) > 0 {
+		timeout = dailyScoutTimeout
+	}
 	var routine RoutineStart
 	if run.TriggerKind == triggerRoutine && json.Unmarshal([]byte(run.PromptContext), &routine) == nil && routine.Long {
 		timeout = longRoutineTimeout
@@ -323,24 +326,28 @@ func (s *Service) startRunOnMachine(ctx context.Context, run WorkerRun, machineI
 			_, err := s.d.DB.Exec(ctx, "UPDATE dot_worker_runs SET status = ?, result_token_hash = '', finished_at = ? WHERE id = ?", RunSkipped, now, run.ID)
 			return err
 		}
-		options, optionErr := s.d.Sources.ScoutOptions(ctx, run.UserID, t.Connection, t.Version)
-		if optionErr != nil || len(options) == 0 {
-			_, err := s.d.DB.Exec(ctx, "UPDATE dot_worker_runs SET status = ?, result_token_hash = '', finished_at = ? WHERE id = ?", RunDone, now, run.ID)
+		if len(t.Daily) > 0 {
+			prompt = s.dailyScoutPrompt(ctx, run, t.Daily)
+		} else {
+			options, optionErr := s.d.Sources.ScoutOptions(ctx, run.UserID, t.Connection, t.Version)
+			if optionErr != nil || len(options) == 0 {
+				_, err := s.d.DB.Exec(ctx, "UPDATE dot_worker_runs SET status = ?, result_token_hash = '', finished_at = ? WHERE id = ?", RunDone, now, run.ID)
+				if err != nil {
+					return err
+				}
+				reason := "в каталоге нет подходящих читающих инструментов"
+				if optionErr != nil && !errors.Is(optionErr, sources.ErrNotFound) {
+					reason = "не удалось прочитать каталог инструментов"
+				}
+				_, err = s.closeScout(ctx, run, reason, nil)
+				return err
+			}
+			c, err := s.d.Sources.Connection(ctx, t.Connection)
 			if err != nil {
 				return err
 			}
-			reason := "в каталоге нет подходящих читающих инструментов"
-			if optionErr != nil && !errors.Is(optionErr, sources.ErrNotFound) {
-				reason = "не удалось прочитать каталог инструментов"
-			}
-			_, err = s.closeScout(ctx, run, reason, nil)
-			return err
+			prompt = s.scoutPrompt(c.Name, options, t.Hint)
 		}
-		c, err := s.d.Sources.Connection(ctx, t.Connection)
-		if err != nil {
-			return err
-		}
-		prompt = s.scoutPrompt(c.Name, options)
 	} else {
 		prompt = s.buildWorkerPrompt(run)
 	}
@@ -398,15 +405,30 @@ func (s *Service) buildWorkerPrompt(run WorkerRun) string {
 	timeLine := fmt.Sprintf("Сейчас: %s (МСК: %s)", now.Format(time.RFC3339), msk.Format("2006-01-02 15:04"))
 	watchBlock := s.formatActiveWatchList(run.UserID)
 
-	report := `harnessly dot report --summary "<итог>" [--outcome quiet|urgent] [--body "<что проверил>"] [--watch-title "<название>" --watch-wake "<RFC3339 или +2h/+2d>" --watch-kind reminder|case --watch-ref "<ссылка>"] [--watch-done "<id>"] [--draft "<текст черновика>"]`
+	report := `harnessly dot report --summary "<итог>" [--outcome quiet|urgent] [--body "<что проверил>"] [--watch-title "<название>" --watch-wake "<RFC3339 или +2h/+2d>" --watch-kind reminder|case --watch-ref "<ссылка>"] [--watch-done "<id>"] [--draft "<текст черновика>"] [--result '<JSON>']`
+
+	report += "\nЕсли есть объект, --result принимает JSON с kind и полями объекта. Виды ticket (from, to, departure, arrival, duration, value), deal (title, subtitle, value, stages, stage), issue или mr (title, status, url), metric или alert (title, value, points), doc (title, url), message (recipient, text, chatId) или choice (choices). Поля URL используют HTTPS. При наличии шаблона используй его. Для другого объекта можно сгенерировать kind=widget с title, html, css, js и data. В html только разметка тела, код отдельно в js, все входные данные в data. Скрипту доступен window.widgetData, сети нет. Выбирай простой видимый блок и проверь корректность разметки. Утренний дайджест передавай одним сообщением с kind=digest и массивом topics из объектов title и lines."
+
+	if run.TriggerKind == TriggerDelta {
+		var delta BusDeltaContext
+		if json.Unmarshal([]byte(run.PromptContext), &delta) == nil {
+			switch delta.Facts["trigger"] {
+			case "alert.state", "incident.state", "error.group", "metric.threshold":
+				report += "\nЕсли это значимое событие наблюдаемости, сверь его время и сервис с недавними выкатами через читающий Radar get_changes. Напиши одну строку с вероятной причиной или скажи, что связь не подтверждается. Для открытого инцидента передай --watch-kind case, краткий --watch-title и --watch-ref со ссылкой из события, если она есть. Повторный шум закрывай тихо."
+			}
+		}
+	}
 
 	if run.SafetyMode == SafetyReadOnlyDraft {
+
 		return fmt.Sprintf(`Ты проактивный агент «Дот» (скрытый воркер). Источник чужой, поэтому этот чат запущен только на чтение: сам ты только сверяешь факты и принимаешь решение.
 %[1]s
 %[2]s
 Шаг 1 (ОБЯЗАТЕЛЬНО): сверь реальность.
 - Если в событии есть ref (например "harnessly connector read ..."), прочитай сообщение и последние 5–10 сообщений треда (если id коннектора с другой машины — посмотри локальный id через "harnessly connectors" и выполни "harnessly connector read <localId> messages chat=<chatId> limit=10").
 - Если речь о задаче/коде — проверь git log и "harnessly issue КЛЮЧ".
+- Если событие пришло из подключения хаба (source "mcp:…", connection "conn_…"), сверяй его через MCP-сервер harnessly-hub: connections → tool_schema → call (он только читает). Список трекеров и вики — "harnessly connections".
+- Если сверить нечем или команду отклонили — не останавливайся: прими решение по тексту события и всё равно отправь итог. Чат без dot report — сорванный прогон.
 - Жёсткое правило тишины: если это шум, стикер, болтовня без дела, задача уже сделана/закрыта/отменена ИЛИ заблокирована другой незавершённой задачей (например «начинать после X») — ВСЕГДА закрывай тихо (--outcome quiet). НИКОГДА не пиши человеку пустые сводки вроде «статус New, срока нет, срочного ничего, действий не нужно».
 Шаг 2 (решение по задаче или сообщению):
 - Если это реальная инженерная/кодовая задача, назначенная на человека, с понятной постановкой, не заблокирована и не требует физического действия руками (вроде теста микрофона на устройстве) — БЕЗ лишних вопросов отдай её в работу: передай флаги --watch-title "<КЛЮЧ>: <суть>" --watch-kind start_task --watch-ref "<КЛЮЧ>" и в --summary коротко напиши «Взял в работу <КЛЮЧ>: …» (хаб сам поднимет полноценный кодовый чат с тестами и валидацией).
@@ -416,8 +438,9 @@ func (s *Service) buildWorkerPrompt(run WorkerRun) string {
 
 Событие (%[3]s):
 %[4]s
+Если есть batch, оцени основное событие и весь пакет вместе, затем дай один итог.
 
-В конце один раз отправь итог: %[5]s
+В конце один раз отправь итог (ОБЯЗАТЕЛЬНО, даже если что-то не получилось — тогда скажи это в --body): %[5]s
 summary — коротко и по-человечески (1–2 предложения, без воды); quiet — закрыть молча, urgent — человеку надо знать сейчас; без --outcome — обычная строка в чате.
 %[6]s`,
 			timeLine, watchBlock, run.TriggerKind, run.PromptContext, report, UrgentRule)
@@ -432,6 +455,7 @@ summary — коротко и по-человечески (1–2 предлож�
 
 Контекст (%[3]s):
 %[4]s
+Если есть batch, оцени основное событие и весь пакет вместе, затем дай один итог.
 
 В конце один раз отправь итог: %[5]s
 summary — то, что увидит человек, коротко и по делу; quiet — закрыть молча, urgent — нужно знать сейчас (уйдёт пушем); без --outcome — обычная строка в чате.
@@ -507,9 +531,9 @@ func (s *Service) HandleReport(ctx context.Context, rep WorkerReport) (*Message,
 	}
 	var run WorkerRun
 	var storedHash string
-	err := s.d.DB.QueryRow(ctx, `SELECT id, user_id, trigger_kind, source_kind, safety_mode, status, result_token_hash, machine_id, conversation_id, watch_item_id, prompt_context
+	err := s.d.DB.QueryRow(ctx, `SELECT id, user_id, trigger_kind, source_kind, safety_mode, status, result_token_hash, machine_id, conversation_id, watch_item_id, prompt_context, dedupe_key
 		FROM dot_worker_runs WHERE id = ?`, rep.RunID).Scan(
-		&run.ID, &run.UserID, &run.TriggerKind, &run.SourceKind, &run.SafetyMode, &run.Status, &storedHash, &run.MachineID, &run.ConversationID, &run.WatchItemID, &run.PromptContext)
+		&run.ID, &run.UserID, &run.TriggerKind, &run.SourceKind, &run.SafetyMode, &run.Status, &storedHash, &run.MachineID, &run.ConversationID, &run.WatchItemID, &run.PromptContext, &run.DedupeKey)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, httpx.New(http.StatusNotFound, "run_not_found", "Запуск не найден")
 	}
@@ -543,6 +567,9 @@ func (s *Service) HandleReport(ctx context.Context, rep WorkerReport) (*Message,
 		}
 		if json.Unmarshal([]byte(run.PromptContext), &t) != nil {
 			return nil, nil
+		}
+		if len(t.Daily) > 0 {
+			return s.finishDailyScout(ctx, run, rep, t.Daily)
 		}
 		if rep.Error != "" || json.Unmarshal([]byte(rep.StepNote), &pick) != nil {
 			return s.closeScout(ctx, run, "разведка не вернула список опросов", nil)
@@ -621,11 +648,24 @@ func (s *Service) HandleReport(ctx context.Context, rep WorkerReport) (*Message,
 	if watchItemID == "" {
 		watchItemID = createdWatchID
 	}
+	applyResultActions(&rep)
 	enrichTelegramDraftAction(&rep, run.PromptContext)
 	enrichTaskWorkAction(&rep, run.PromptContext)
 	s.maybeAutoStartTask(ctx, run, &rep, watchItemID)
+	replyTo := ""
+	if run.TriggerKind == TriggerUserReply && strings.HasPrefix(run.DedupeKey, "reply:") {
+		replyTo = strings.TrimPrefix(run.DedupeKey, "reply:")
+	}
+	if run.TriggerKind == TriggerDelta {
+		var event BusDeltaContext
+		if json.Unmarshal([]byte(run.PromptContext), &event) == nil && event.Connection != "" {
+			rep.Actions = append(rep.Actions, ActionButton{ID: "not_mine", Label: "Не моё", Kind: "not_mine", DoneText: "Отмечено"})
+		}
+	}
 	msg, err := s.AppendMessage(ctx, Message{
 		UserID:          run.UserID,
+		ReplyTo:         replyTo,
+		Result:          rep.Result,
 		Role:            RoleDot,
 		Body:            strings.TrimSpace(rep.Body),
 		StepNote:        strings.TrimSpace(rep.StepNote),

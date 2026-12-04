@@ -676,7 +676,12 @@ other side decides who may write to it (Settings → Machines → «Связь �
 	"dot": `harnessly dot watch PHRASE
   Ask Dot to wait for an event and act. Dot checks the source and shows the expectation in Agenda.
 
-  harnessly dot report --summary TEXT [--outcome quiet|urgent] [--body TEXT]
+  harnessly dot report --summary TEXT [--outcome quiet|urgent] [--body TEXT] [--result JSON]
+  --result takes a typed object with kind, for example
+    {"kind":"ticket","title":"Example Air","from":"DPS","to":"SIN","value":"412 USD"}
+    {"kind":"widget","title":"Parcel","html":"<p>Ready to collect</p>","data":{"count":1}}
+  Use ticket, deal, issue, mr, metric, alert, doc, message, choice or digest for the matching template.
+  For a generated widget give html, optional css and js, and data. Its script runs in the chat widget sandbox.
 
   Only inside a run of the hub's Dot (its worker): sends the run's result to this machine's agent, which hands it to
   the hub. quiet closes the case silently (already done or cancelled), urgent tells the person now, no --outcome is an
