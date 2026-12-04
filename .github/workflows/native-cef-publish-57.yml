@@ -58,7 +58,7 @@ jobs:
 
   publish:
     needs: verify
-    runs-on: macos-26
+    runs-on: macos-15
     timeout-minutes: 30
     permissions:
       actions: read
@@ -76,12 +76,12 @@ jobs:
           run-id: ${{ env.PACKAGE_RUN }}
           path: ${{ runner.temp }}/nightly
           github-token: ${{ github.token }}
-      - uses: actions/download-artifact@v8
-        with:
-          name: Harnessly-nightly-${{ env.VERSION }}-arm64.zip
-          run-id: ${{ env.PACKAGE_RUN }}
-          path: ${{ runner.temp }}/nightly
-          github-token: ${{ github.token }}
+      - name: Download the exact Sparkle archive bytes
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/15864556302/zip" \
+            > "$RUNNER_TEMP/nightly/Harnessly-nightly-$VERSION-arm64.zip"
       - name: Verify the staged installer and updater configuration
         run: |
           dist="$RUNNER_TEMP/nightly"
