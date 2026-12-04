@@ -570,7 +570,12 @@ func New(o Options) (*Hub, error) {
 	}
 	var historySink machines.HistorySink
 	if cfg.History {
-		h.History = history.New(history.Deps{DB: db, Reg: h.Registry, Log: log, Now: o.Now})
+		h.History = history.New(history.Deps{DB: db, Reg: h.Registry, Log: log, Now: o.Now,
+			OnChatChange: func(userID string) {
+				if h.Devices != nil {
+					h.Devices.ChatsChanged(userID)
+				}
+			}})
 		historySink = h.History
 		if cfg.HistoryDeletedKeep > 0 {
 			h.historySweep = history.NewSweeper(history.SweepDeps{DB: db, Log: log, Now: o.Now, Keep: cfg.HistoryDeletedKeep})
@@ -680,7 +685,12 @@ func New(o Options) (*Hub, error) {
 		DB: db, Reg: h.Registry, Limiter: o.Limiter, Log: log, Now: o.Now, Hooks: h.Machines.Hooks(), Host: host,
 		MinAgentVersion: cfg.MinAgentVersion, ClientIP: h.Auth.ClientIP,
 	}
+	var desktopFeed func(context.Context, string) (hubproto.DeviceChatFeed, error)
+	if h.History != nil {
+		desktopFeed = px.DesktopChatFeed
+	}
 	h.Devices = devices.New(devices.Deps{DB: db, Dialer: h.Dialer, Reg: h.DeviceRegistry, Limiter: o.Limiter,
+		ChatFeed: desktopFeed, SleepMove: px.MoveBeforeSleep,
 		Require: h.Auth.Require, Log: log, Now: o.Now, Gate: h.Switches})
 	h.Dot = dot.New(dot.Deps{
 		DB: db, Gate: h.Switches, Links: h.Registry, Limiter: o.Limiter,
@@ -882,6 +892,7 @@ func New(o Options) (*Hub, error) {
 	}
 	mux.HandleFunc("GET "+apptoken.JWKSPath, h.jwks)
 	mux.HandleFunc("GET "+apptoken.DiscoveryPath, h.discovery)
+	mux.Handle("GET /.well-known/harnessly", httpx.Handler(h.desktopDiscovery))
 	mux.HandleFunc("DELETE /agent/v1", h.Dialer.ServeUnlink)
 	// The people's desktop shells as devices (docs/hub/devices.md): each endpoint answers 404 to a person without the
 	// rollout switch hub-devices.
@@ -1169,6 +1180,14 @@ func (h *Hub) Run(ctx context.Context) {
 		if _, err := h.Bus.Subscribe(ctx, eventbus.Subscription{Owner: "", Consumer: designaccess.SignalConsumer, Name: "access",
 			Filter: eventbus.Filter{Types: []string{eventbus.TypeAccessChanged}}}, eventbus.FromEnd); err != nil {
 			h.log.Warn("event bus: the subscription of the access snapshots not made", "error", err)
+		}
+		if h.Dot != nil {
+			h.Bus.Consume(dot.BusConsumer, func(ctx context.Context, _ eventbus.Subscription, e eventbus.Event) error {
+				return h.Dot.HandleBusEvent(ctx, e)
+			})
+			if _, err := h.Bus.Subscribe(ctx, eventbus.Subscription{Owner: "", Consumer: dot.BusConsumer, Name: "delta"}, eventbus.FromEnd); err != nil {
+				h.log.Warn("event bus: the Dot subscription not made", "error", err)
+			}
 		}
 		safego.Go("event bus", func() { h.lead.Lead(ctx, "event bus", h.Bus.Run) })
 		safego.Go("event bus tail", func() { h.Bus.Tail(ctx) })
