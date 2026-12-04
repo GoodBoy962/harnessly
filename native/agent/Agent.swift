@@ -1,5 +1,8 @@
 import AppKit
 import Darwin
+import IOKit
+import IOKit.pwr_mgt
+import MachO
 
 func refused(_ code: String, _ message: String) -> Data {
     try! JSONSerialization.data(withJSONObject: [
@@ -190,8 +193,83 @@ func appFree(_ output: UnsafeMutablePointer<CChar>) {
     free(output)
 }
 
+private final class AgentSleepMove {
+    private let queue = DispatchQueue(label: "ru.harnessly.desktop.agent.sleep")
+    private var connection: io_connect_t = 0
+    private var notifier: io_object_t = 0
+    private var port: IONotificationPortRef?
+    private var fallback: NSObjectProtocol?
+
+    init() {
+        connection = IORegisterForSystemPower(Unmanaged.passUnretained(self).toOpaque(), &port, { ref, _, kind, argument in
+            guard let ref else { return }
+            let observer = Unmanaged<AgentSleepMove>.fromOpaque(ref).takeUnretainedValue()
+            switch kind {
+            case HLCanSystemSleep:
+                IOAllowPowerChange(observer.connection, Int(bitPattern: argument))
+            case HLSystemWillSleep:
+                defer { IOAllowPowerChange(observer.connection, Int(bitPattern: argument)) }
+                // The runtime has 15 seconds to complete opted-in, idle moves.
+                // This queue is independent of the GUI and its immediate input stop.
+                hl_agent_will_sleep()
+            default:
+                break
+            }
+        }, &notifier)
+        if connection != 0, let port {
+            IONotificationPortSetDispatchQueue(port, queue)
+        } else {
+            fallback = NSWorkspace.shared.notificationCenter.addObserver(
+                forName: NSWorkspace.willSleepNotification, object: nil, queue: nil
+            ) { [queue] _ in queue.async { hl_agent_will_sleep() } }
+        }
+    }
+
+    func stop() {
+        if let fallback { NSWorkspace.shared.notificationCenter.removeObserver(fallback) }
+        if let port {
+            IONotificationPortSetDispatchQueue(port, nil)
+            queue.sync {
+                if connection != 0 {
+                    IODeregisterForSystemPower(&notifier)
+                    IOServiceClose(connection)
+                }
+                IONotificationPortDestroy(port)
+            }
+        }
+    }
+}
+
 @main
 struct AgentMain {
+    private static func executableURL() -> URL? {
+        // SMAppService passes the relative BundleProgram as argv[0].
+        var size: UInt32 = 0
+        _ = _NSGetExecutablePath(nil, &size)
+        guard size > 0 else { return nil }
+        var path = [CChar](repeating: 0, count: Int(size))
+        guard _NSGetExecutablePath(&path, &size) == 0 else { return nil }
+        return path.withUnsafeBufferPointer {
+            URL(fileURLWithFileSystemRepresentation: $0.baseAddress!, isDirectory: false, relativeTo: nil)
+                .resolvingSymlinksInPath()
+        }
+    }
+
+    private static func applicationExecutable(in app: URL) -> URL? {
+        // In the login item, Bundle.executableURL can point at the Agent itself.
+        let contents = app.appendingPathComponent("Contents", isDirectory: true)
+        guard let data = try? Data(contentsOf: contents.appendingPathComponent("Info.plist")),
+              let info = try? PropertyListSerialization.propertyList(from: data, options: [], format: nil) as? [String: Any],
+              info["CFBundleIdentifier"] as? String == HLDesktopIdentifier,
+              let name = info["CFBundleExecutable"] as? String,
+              !name.isEmpty, name != ".", name != "..", !name.contains("/"), !name.utf8.contains(0) else {
+            return nil
+        }
+        let peer = contents.appendingPathComponent("MacOS", isDirectory: true).appendingPathComponent(name)
+        guard peer.resolvingSymlinksInPath().path == peer.path else { return nil }
+        return peer
+    }
+
     @MainActor
     static func main() {
         // This path is used by the macOS CI smoke test before Developer ID signing.
@@ -214,9 +292,12 @@ struct AgentMain {
         }
         let application = NSApplication.shared
         application.setActivationPolicy(.accessory)
-        let executable = URL(fileURLWithPath: CommandLine.arguments[0])
+        guard let executable = executableURL() else {
+            fputs("Harnessly Agent could not resolve its executable path\n", stderr)
+            exit(1)
+        }
         let appURL = executable.deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-        guard let appBinary = Bundle(url: appURL)?.executableURL,
+        guard let appBinary = applicationExecutable(in: appURL), appBinary.path != executable.path,
               let requirement = AgentXPCSigning.requirement(peerAt: appBinary, identifier: HLDesktopIdentifier),
               let root = try? FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask,
                                                      appropriateFor: nil, create: true) else {
@@ -233,12 +314,8 @@ struct AgentMain {
         service.start()
         let menu = AgentMenu(auditURL: data.appendingPathComponent("activity.jsonl"), interruptBrowser: service.interruptBrowser)
         menu.install()
-        let sleep = NSWorkspace.shared.notificationCenter.addObserver(
-            forName: NSWorkspace.willSleepNotification, object: nil, queue: nil
-        ) { _ in
-            hl_agent_will_sleep()
-        }
-        defer { NSWorkspace.shared.notificationCenter.removeObserver(sleep) }
+        let sleep = AgentSleepMove()
+        defer { sleep.stop() }
         withExtendedLifetime(menu) {
             application.run()
         }
