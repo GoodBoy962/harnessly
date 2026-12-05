@@ -75,6 +75,9 @@ const dialog = document.querySelector("#remove-dialog");
 let bootstrap;
 let pendingUrl;
 let busy = false;
+let destinationQueued = false;
+let receivingDestination = false;
+let deferredDestination = null;
 
 function el(tag, value = "", className = "") {
   const node = document.createElement(tag);
@@ -141,14 +144,16 @@ async function run(action, progress = "") {
     for (const control of controls) control.disabled = false;
     if (focused && controls.includes(focused) && focused.isConnected)
       focused.focus();
+    if (deferredDestination) {
+      showBootstrapDestination(deferredDestination);
+      deferredDestination = null;
+    }
+    void receiveDestination();
   }
 }
 
-async function load(workspaceId) {
-  bootstrap = await invoke(
-    "desktop_bootstrap",
-    workspaceId ? { workspaceId } : {},
-  );
+async function load(workspaceId, takeDestination = false) {
+  bootstrap = await invoke("desktop_bootstrap", { workspaceId, takeDestination });
   pendingUrl = bootstrap.pendingUrl ?? null;
 }
 
@@ -620,27 +625,65 @@ async function start() {
   view("loading", t("loading"));
   await run(async () => {
     try {
-      await load();
+      await load(undefined, true);
     } catch (failure) {
       screen.firstElementChild.append(button("retry", () => void start()));
       throw failure;
     }
+    if (showDestination(bootstrap.destination)) return;
     if (pendingUrl) addWorkspace(pendingUrl);
     else showSpaces();
   });
 }
 
-window.addEventListener("focus", () => {
-  if (busy || !bootstrap) return;
-  void invoke("desktop_bootstrap")
-    .then((latest) => {
-      if (busy || !latest.pendingUrl || latest.pendingUrl === pendingUrl)
-        return;
-      bootstrap = latest;
-      pendingUrl = latest.pendingUrl;
-      addWorkspace(pendingUrl);
-    })
-    .catch(() => undefined);
-});
+function showDestination(destination) {
+  if (destination?.kind === "add") {
+    addWorkspace(pendingUrl ?? "");
+    return true;
+  }
+  if (destination?.kind === "workspace") {
+    const workspace = bootstrap.workspaces.find(
+      (workspace) => workspace.id === destination.workspaceId,
+    );
+    if (workspace) {
+      if (workspace.signedIn) showPermissions(workspace);
+      else showSignIn(workspace);
+      return true;
+    }
+  }
+  return false;
+}
+
+function showBootstrapDestination(latest) {
+  bootstrap = latest;
+  pendingUrl = latest.pendingUrl ?? null;
+  showDestination(latest.destination);
+}
+
+async function receiveDestination() {
+  if (!destinationQueued || busy || !bootstrap || receivingDestination) return;
+  destinationQueued = false;
+  receivingDestination = true;
+  try {
+    const latest = await invoke("desktop_bootstrap", { takeDestination: true });
+    if (latest.destination) {
+      if (busy) deferredDestination = latest;
+      else showBootstrapDestination(latest);
+    }
+  } catch (failure) {
+    showError(failure);
+  } finally {
+    receivingDestination = false;
+    if (destinationQueued) void receiveDestination();
+  }
+}
+
+function queueDestination() {
+  destinationQueued = true;
+  void receiveDestination();
+}
+
+window.addEventListener("focus", queueDestination);
+window.addEventListener("harnessly:desktop-link", queueDestination);
 
 void start();

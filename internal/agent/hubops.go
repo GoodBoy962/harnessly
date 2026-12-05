@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -16,6 +17,7 @@ import (
 	"github.com/ly-solutions/harnessly/internal/agents"
 	"github.com/ly-solutions/harnessly/internal/agents/install"
 	"github.com/ly-solutions/harnessly/internal/hubproto"
+	"github.com/ly-solutions/harnessly/internal/providers"
 	"github.com/ly-solutions/harnessly/internal/viewonly"
 )
 
@@ -117,9 +119,28 @@ func (h *hub) opAutomationStart(op string, req map[string]json.RawMessage, pol h
 		}
 		return nil, nil, h.allow(opConversationsStart, false, "starting automation conversations through the hub")
 	}
+	tier, _ := field[string](req, "tier")
+	if probe, _ := field[bool](req, "providerPreflight"); probe {
+		if tier == "" {
+			ctx, cancel := context.WithTimeout(h.ctx, 5*time.Second)
+			status := h.oneStatus(ctx, hubproto.ProviderClaude)
+			cancel()
+			switch status.Login {
+			case hubproto.LoggedOut:
+				return nil, nil, hubproto.Errf(hubproto.CodeNoLogin, "Claude needs a new login")
+			case hubproto.LoggedIn:
+			default:
+				return nil, nil, hubproto.Errf(hubproto.CodeFailed, "Claude login could not be verified")
+			}
+		}
+		defer h.refreshWorkerLimits()
+	}
 	started, err := h.a.startConversation(req)
 	h.audit.Record(opConversationsStart, err == nil, map[string]any{"runId": runID})
 	if err != nil {
+		if wireErr := hubproto.ParseError(err.Error()); wireErr.Code == hubproto.CodeNoLogin {
+			return nil, nil, wireErr
+		}
 		return nil, nil, err
 	}
 	return started, nil, nil
@@ -275,7 +296,21 @@ func (h *hub) handle(l *link, req map[string]json.RawMessage) (any, func(), erro
 		}
 		ctx, cancel := context.WithTimeout(h.ctx, statusTimeout)
 		defer cancel()
-		return map[string]any{"agents": h.statuses(ctx, providers)}, nil, nil
+		agents := h.statuses(ctx, providers)
+		resp := map[string]any{"agents": agents}
+		for _, ag := range agents {
+			if ag.Provider == hubproto.ProviderClaude && ag.Installed {
+				fallback, readOnly := h.tierFallbackAvailability(ctx)
+				if fallback {
+					resp["tierFallback"] = true
+				}
+				if readOnly {
+					resp["readOnlyTierFallback"] = true
+				}
+				break
+			}
+		}
+		return resp, nil, nil
 	case hubproto.OpAgentsInstall:
 		return h.opInstall(req, pol)
 	case hubproto.OpProviderCheck:
@@ -702,4 +737,24 @@ func (h *hub) opDesign(op string, req map[string]json.RawMessage) (any, func(), 
 		return nil, nil, hubproto.Errf(hubproto.CodeFailed, "%s", err.Error())
 	}
 	return res, nil, nil
+}
+
+// A native login is not evidence that a read-only worker can use that provider.
+// Only a configured profile routed through the restricted Claude CLI is advertised for it.
+func (h *hub) tierFallbackAvailability(ctx context.Context) (available, readOnly bool) {
+	if h.a != nil && h.a.cfg.DataDir != "" {
+		if entries, err := os.ReadDir(filepath.Join(h.a.cfg.DataDir, "providers")); err == nil {
+			for _, entry := range entries {
+				id, isKey := strings.CutSuffix(entry.Name(), ".key")
+				if entry.IsDir() || !isKey {
+					continue
+				}
+				available = true
+				if preset, ok := providers.Find(id); ok && !preset.Unlisted && string(preset.Via) == hubproto.ProviderClaude {
+					readOnly = true
+				}
+			}
+		}
+	}
+	return available || h.oneStatus(ctx, hubproto.ProviderCodex).Login == hubproto.LoggedIn, readOnly
 }

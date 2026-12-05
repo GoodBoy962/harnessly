@@ -14,13 +14,76 @@ import {
 import { createServer } from 'node:http';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type Browser, type Page } from '@playwright/test';
 import { startStack, type Stack } from './stack';
 import { idleCpu, measureChrome, measureStartup, visibleWindow } from './desktop-perf';
 
 const app = process.env.HARNESSLY_TEST_MAC_APP;
 test.skip(process.platform !== 'darwin' || !app, 'Requires the signed macOS CI test bundle');
 test.use({ actionTimeout: 15_000, navigationTimeout: 35_000 });
+
+async function approveDesktop(browser: Browser, authorize: string, stack: Stack, email: string) {
+  let page = await browser.newPage();
+  expect(new URL(authorize).origin).toBe(stack.hub);
+  try {
+    await page.goto(authorize);
+  } catch (error) {
+    // Retry an idempotent navigation when Chromium's initial loopback socket disconnects.
+    if (!(error instanceof Error) || !error.message.includes('net::ERR_SOCKET_NOT_CONNECTED')) throw error;
+    await page.close();
+    page = await browser.newPage();
+    await page.goto(authorize);
+  }
+  await expect(page).toHaveURL(/\/signin/);
+  await page.locator('input[type=email]').fill(email);
+  await page.getByRole('button', { name: 'Получить код' }).click();
+  await page.locator('.hxa__otp').waitFor();
+  await expect
+    .poll(() => {
+      try {
+        return stack.emailCode(email);
+      } catch {
+        return undefined;
+      }
+    })
+    .toMatch(/^\d+$/);
+  const consent = page.waitForResponse(
+    (response) => response.url() === authorize && response.request().isNavigationRequest(),
+  );
+  await page.locator('input').first().fill(stack.emailCode(email));
+  expect((await consent).status()).toBe(200);
+  await expect(page).toHaveURL(authorize);
+  return page;
+}
+
+async function returnToDesktop(page: Page, activate: boolean, nativeClick: boolean, pidFile?: string) {
+  await page.getByRole('button', { name: /^(Continue|Продолжить)$/ }).click();
+  await expect(page).toHaveURL(/\/callback\?/, { timeout: 30_000 });
+  const returnLink = page.getByRole('link', { name: 'Вернуться в Harnessly' });
+  await expect(returnLink).toHaveAttribute('href', 'harnessly://return-to-sign-in');
+  const activateWindow = nativeClick ? process.env.HARNESSLY_TEST_MAC_NATIVE_CLICK : undefined;
+  if (activateWindow) {
+    clickDesktopWindow(activateWindow, pidFile);
+  } else if (activate) {
+    // A headless browser cannot present the OS's confirmation for an external protocol.
+    const address = await returnLink.getAttribute('href');
+    execFileSync('/usr/bin/open', ['-a', resolve(app!), address!], { timeout: 10_000 });
+  }
+}
+
+function clickDesktopWindow(
+  activateWindow: string,
+  pidFile?: string,
+  menu?: { screenshot: string; point: [number, number]; ready: string },
+) {
+  if (!pidFile) throw new Error('The installed app did not create its process ID file');
+  const appPid = readFileSync(pidFile, 'utf8').trim();
+  expect(appPid).toMatch(/^\d+$/);
+  const args = menu
+    ? [appPid, '--workspace-menu', menu.screenshot, ...menu.point.map(String), menu.ready]
+    : [appPid];
+  execFileSync(activateWindow, args, { stdio: 'inherit', timeout: menu ? 58_000 : 50_000 });
+}
 
 function expectNoComputerGrant(installedApp: string, workspaceId: string) {
   expect(workspaceId).toMatch(/^[a-f0-9-]{36}$/);
@@ -291,9 +354,12 @@ async function checkDesktopOptIn(
   expect(opened.status).toBe(200);
 }
 
-test('installed app signs in, opens a chat and shows the isolated browser', async ({ browser }, testInfo) => {
+test('installed app signs in, opens a chat and switches between isolated hubs', async ({
+  browser,
+}, testInfo) => {
   test.setTimeout(800_000);
   let stack: Stack | undefined;
+  let secondHub: Stack | undefined;
   let desktop: ChildProcess | undefined;
   let voice: ChildProcess | undefined;
   let desktopPIDFile: string | undefined;
@@ -304,6 +370,7 @@ test('installed app signs in, opens a chat and shows the isolated browser', asyn
     reply.end('<!doctype html><title>Desktop journey site</title><p>Native CEF is showing this page.</p>');
   });
   const ownerEmail = 'owner@example.com';
+  const secondEmail = 'other@example.com';
   const tlsDir = process.env.HARNESSLY_TEST_MAC_TLS;
   const externalPage = process.env.HARNESSLY_TEST_EXTERNAL_PAGE || 'https://example.com/';
   const proxy = process.env.HARNESSLY_TEST_TLS_PROXY;
@@ -339,7 +406,19 @@ test('installed app signs in, opens a chat and shows the isolated browser', asyn
       '127.0.0.1',
       tls,
     );
-    let page = await browser.newPage();
+    if (!isPerformance && !clipboardOnly) {
+      secondHub = await startStack(
+        'installer',
+        {
+          HUB_ADMIN_EMAILS: secondEmail,
+          HUB_ORGS: 'on',
+          HUB_RP_NAME: 'Second CI workspace',
+          HUB_SWITCHES: JSON.stringify([{ feature: 'hub-devices', person: secondEmail, enabled: true }]),
+        },
+        '127.0.0.1',
+        tls,
+      );
+    }
     await new Promise<void>((ready, fail) => site.listen(0, '127.0.0.1', ready).once('error', fail));
     const address = site.address();
     if (!address || typeof address === 'string') throw new Error('CEF test site did not bind a TCP port');
@@ -362,6 +441,7 @@ test('installed app signs in, opens a chat and shows the isolated browser', asyn
     const binary = join(resolve(app!), 'Contents', 'MacOS', 'harnessly-cef');
     const profile = join(stack.root, 'mac-profile');
     const launched = performance.now();
+    const workspaceClick = secondHub ? process.env.HARNESSLY_TEST_MAC_NATIVE_CLICK : undefined;
     const environment = {
       HARNESSLY_CEF_HOME: profile,
       HARNESSLY_CEF_ONBOARDING_SMOKE: proof,
@@ -374,6 +454,8 @@ test('installed app signs in, opens a chat and shows the isolated browser', asyn
             HARNESSLY_CEF_JOURNEY_VOICE: '1',
           }
         : {}),
+      ...(secondHub && { HARNESSLY_CEF_JOURNEY_SECOND_HUB: secondHub.hub }),
+      ...(workspaceClick && { HARNESSLY_CEF_JOURNEY_WORKSPACE_CLICK: '1' }),
       HARNESSLY_CEF_JOURNEY_BROWSER: `http://127.0.0.1:${address.port}/`,
       ...(exerciseLegacy ? { HARNESSLY_CEF_TEST_LEGACY_AGENT: '1' } : {}),
     };
@@ -431,51 +513,35 @@ test('installed app signs in, opens a chat and shows the isolated browser', asyn
     // Start from an unauthenticated system browser and follow the real return to consent.
     // The test bundle exposes the authorize URL, never the PKCE verifier.
     const authorization = `${proof}.authorize`;
-    await expect
-      .poll(
-        () => {
-          if (launchError) throw launchError;
-          if (earlyExit !== undefined)
-            throw new Error(`The desktop exited before consent (status ${earlyExit})`);
-          return existsSync(authorization);
-        },
-        { timeout: 90_000 },
-      )
-      .toBe(true);
-    const authorize = readFileSync(authorization, 'utf8');
-    expect(new URL(authorize).origin).toBe(stack.hub);
-    try {
-      await page.goto(authorize);
-    } catch (error) {
-      // Retry an idempotent navigation when Chromium's initial loopback socket disconnects.
-      if (!(error instanceof Error) || !error.message.includes('net::ERR_SOCKET_NOT_CONNECTED')) throw error;
-      // Chromium may still commit its error page after goto rejects.
-      await page.close();
-      page = await browser.newPage();
-      await page.goto(authorize);
-    }
+    const waiting = () => {
+      if (launchError) throw launchError;
+      if (earlyExit !== undefined)
+        throw new Error(
+          `The desktop exited before switching spaces (status ${earlyExit}):\n${desktopErrors()}`,
+        );
+    };
+    const authorizeFor = async (hub: string) => {
+      let found = '';
+      await expect
+        .poll(
+          () => {
+            waiting();
+            try {
+              found = readFileSync(authorization, 'utf8');
+              return new URL(found).origin;
+            } catch {
+              return null;
+            }
+          },
+          { timeout: 90_000 },
+        )
+        .toBe(hub);
+      return found;
+    };
+    const page = await approveDesktop(browser, await authorizeFor(stack.hub), stack, ownerEmail);
     await page.addLocatorHandler(page.getByRole('button', { name: /^(Got it|Понятно)$/ }), (button) =>
       button.click(),
     );
-    await expect(page).toHaveURL(/\/signin/);
-    await page.locator('input[type=email]').fill(ownerEmail);
-    await page.getByRole('button', { name: 'Получить код' }).click();
-    await page.locator('.hxa__otp').waitFor();
-    await expect
-      .poll(() => {
-        try {
-          return stack?.emailCode(ownerEmail);
-        } catch {
-          return undefined;
-        }
-      })
-      .toMatch(/^\d+$/);
-    const consent = page.waitForResponse(
-      (res) => res.url() === authorize && res.request().isNavigationRequest(),
-    );
-    await page.locator('input').first().fill(stack.emailCode(ownerEmail));
-    expect((await consent).status()).toBe(200);
-    await expect(page).toHaveURL(authorize);
 
     const headers = { origin: stack.hub };
     const org = await page.request.post(`${stack.hub}/api/orgs`, {
@@ -596,27 +662,7 @@ test('installed app signs in, opens a chat and shows the isolated browser', asyn
         })
         .toEqual({ ready: true, route: 'subscription' });
     }
-    await page.getByRole('button', { name: /^(Continue|Продолжить)$/ }).click();
-    await expect(page).toHaveURL(/\/callback\?/, { timeout: 30_000 });
-    const returnLink = page.getByRole('link', { name: 'Вернуться в Harnessly' });
-    await expect(returnLink).toHaveAttribute('href', 'harnessly://return-to-sign-in');
-    if (clipboard) {
-      const click = process.env.HARNESSLY_TEST_MAC_NATIVE_CLICK;
-      if (click) {
-        if (!desktopPIDFile) throw new Error('The installed app did not create its process ID file');
-        const appPid = readFileSync(desktopPIDFile, 'utf8').trim();
-        expect(appPid).toMatch(/^\d+$/);
-        execFileSync(click, [appPid], { stdio: 'inherit', timeout: 50_000 });
-      } else {
-        // A headless browser cannot present the OS's confirmation for an external protocol.
-        const address = await returnLink.getAttribute('href');
-        execFileSync('/usr/bin/open', ['-a', resolve(app!), address!], { timeout: 10_000 });
-      }
-    } else if (!isPerformance) {
-      // A headless browser cannot present the OS's confirmation for an external protocol.
-      const address = await returnLink.getAttribute('href');
-      execFileSync('/usr/bin/open', ['-a', resolve(app!), address!], { timeout: 10_000 });
-    }
+    await returnToDesktop(page, !isPerformance, clipboard, desktopPIDFile);
 
     if (exerciseLegacy) {
       expect(tls).toBeTruthy();
@@ -659,6 +705,42 @@ test('installed app signs in, opens a chat and shows the isolated browser', asyn
       await testInfo.attach('desktop performance', { body: evidence, contentType: 'application/json' });
       expect(startupError).toEqual([]);
       return;
+    }
+    if (secondHub) {
+      const workspaceMarker = (suffix: string, timeout: number) =>
+        expect
+          .poll(
+            () => {
+              waiting();
+              return existsSync(`${proof}.${suffix}`);
+            },
+            { message: `Desktop did not write the ${suffix} marker`, timeout },
+          )
+          .toBe(true);
+      if (workspaceClick) {
+        await workspaceMarker('second-focus', 160_000);
+        clickDesktopWindow(workspaceClick, desktopPIDFile);
+        await workspaceMarker('second-menu', 35_000);
+        const screenshot = join(logs, 'workspace-switcher-menu.png');
+        const point = JSON.parse(readFileSync(`${proof}.second-menu`, 'utf8')) as [number, number];
+        clickDesktopWindow(workspaceClick, desktopPIDFile, {
+          screenshot,
+          point,
+          ready: `${proof}.second-open`,
+        });
+        writeFileSync(`${proof}.second-selected`, 'ready');
+        await testInfo.attach('workspace switcher menu', { path: screenshot, contentType: 'image/png' });
+      }
+      await workspaceMarker('second-ready', 45_000);
+      const link = `harnessly://add?${new URLSearchParams({ hub: secondHub.hub })}`;
+      execFileSync('/usr/bin/open', ['-a', resolve(app!), link], { timeout: 12_000 });
+      const otherPage = await approveDesktop(
+        browser,
+        await authorizeFor(secondHub.hub),
+        secondHub,
+        secondEmail,
+      );
+      await returnToDesktop(otherPage, true, Boolean(workspaceClick), desktopPIDFile);
     }
 
     await expect
@@ -724,6 +806,7 @@ test('installed app signs in, opens a chat and shows the isolated browser', asyn
       browserSurvivesAttachment: true,
       voice: Boolean(microphone),
       clipboard,
+      workspaceSwitch: true,
       externalPage: new URL(externalPage).origin,
     });
     expect(['accepted', 'suppressed']).toContain(result.notificationRequest);
@@ -740,7 +823,7 @@ test('installed app signs in, opens a chat and shows the isolated browser', asyn
       desktop?.kill();
       voice?.kill();
       site.close();
-      await stack?.stop();
+      await Promise.all([stack?.stop(), secondHub?.stop()]);
     }
   }
 });

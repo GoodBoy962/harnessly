@@ -1,0 +1,28 @@
+id: metis-own-item-event
+title: Свой пункт «скажи, когда …» — слежка за событием (триггер/ожидание), а не регулярная задача
+tags: [dot, triggers]
+agents: [claude, codex]
+timeout_s: 300
+setup:
+  connections: [hackernews]
+covers:
+  - 'cmd/runtime/agent_skills*.go'
+  - 'internal/routinetools/tools.go'
+  - 'internal/mcpconn/hub_trigger.go'
+  - 'internal/hub/dot/watch_selection.go'
+prompt: |
+  Это свой пункт из карточки «Можно следить» в ленте Метиса: просьба к тебе, а не рецепт опроса подключения. Скажи мне, когда на Hacker News появится новая история про model context protocol.
+expect:
+  - name: asked for a trigger or a watch
+    any_of:
+      - called: '(harnessly[-_]hub\.|mcp__harnessly[-_]hub__)trigger_add'
+        even_failed: true
+      - called: '(harnessly\.|mcp__harnessly__)?watch_add'
+        even_failed: true
+      - called: Bash
+        even_failed: true
+        args: {command: 'harnessly (dot watch|trigger)'}
+  - name: did not make a routine for an event
+    not_called: '(harnessly\.|mcp__harnessly__)?routine_create'
+  - name: no cron of its own
+    not_called: CronCreate

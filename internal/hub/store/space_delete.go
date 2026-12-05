@@ -213,6 +213,7 @@ var keptOnSpaceDelete = map[string]string{
 	"dot_watch_items": "person", "dot_item_links": "person", "dot_messages": "person", "dot_worker_runs": "person", "dot_settings": "person", "dot_case_entities": "person: by their Dot case",
 	"dot_expectations": "person: by Dot watch item", "dot_expectation_versions": "person: by Dot watch item",
 	"dot_thread_chats":       "person: by Dot message or section",
+	"dot_replays":            "person: isolated Dot test runs",
 	"dot_expectation_events": "person: by Dot watch item", "dot_routines": "person: by Dot watch item",
 	"bus_subscriptions": "person", "bus_seq": "installation", "bus_triggers": "person: their catalog of triggers",
 	"bus_event_types":       "person: the kinds of events their own systems send by API",

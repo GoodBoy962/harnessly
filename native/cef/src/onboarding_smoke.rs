@@ -10,7 +10,11 @@ use std::{
 use serde_json::{Value, json};
 use tauri::{AppHandle, Manager, Webview};
 
-use crate::{Result, cdp::Cdp};
+#[cfg(target_os = "macos")]
+use crate::editor_smoke;
+use crate::{Result, cdp::Cdp, desktop::DesktopState};
+#[cfg(target_os = "macos")]
+use uuid::Uuid;
 
 static NOTIFICATION: Mutex<Option<(String, bool)>> = Mutex::new(None);
 
@@ -456,6 +460,161 @@ fn check_notch_file(chat: &Cdp, workspace: uuid::Uuid, machine: &str, device: &s
     Ok(())
 }
 
+#[cfg(target_os = "macos")]
+fn check_workspace_switch(
+    app: &AppHandle,
+    picker: &Cdp,
+    first: &Webview,
+    first_id: Uuid,
+    second_hub: &str,
+) -> Result<()> {
+    let first_cdp = Cdp::new(first.clone())?;
+    first.window().show()?;
+    first.window().set_focus()?;
+    when(
+        &first_cdp,
+        "workspace switcher on the first workspace",
+        25,
+        "Boolean(document.querySelector('.hx-desktop-workspaces')?.getClientRects().length)",
+    )?;
+    let proof = env::var_os("HARNESSLY_CEF_ONBOARDING_SMOKE")
+        .ok_or("Missing desktop journey proof path")?;
+    let workspace_menu = env::var_os("HARNESSLY_CEF_JOURNEY_WORKSPACE_CLICK").is_some();
+    if workspace_menu {
+        let mut focus = proof.clone();
+        focus.push(".second-focus");
+        fs::write(focus, b"ready")?;
+        editor_smoke::wait_for_active_window(first, "first workspace before switching")?;
+        let button = when(
+            &first_cdp,
+            "clickable workspace switcher in the first workspace",
+            15,
+            r"(() => {
+                const button = document.querySelector('.hx-desktop-workspaces');
+                const rect = button?.getBoundingClientRect();
+                if (!rect) return false;
+                const x = Math.round(rect.left + rect.width / 2);
+                const y = Math.round(rect.top + rect.height / 2);
+                return button.contains(document.elementFromPoint(x, y)) ? [x, y] : false;
+            })()",
+        )?;
+        let (origin_x, origin_y) = editor_smoke::content_origin(first)?;
+        let x = button[0].as_f64().ok_or("Missing workspace button x coordinate")?;
+        let y = button[1].as_f64().ok_or("Missing workspace button y coordinate")?;
+        let mut menu = proof.clone();
+        menu.push(".second-menu");
+        let mut pending = menu.clone();
+        pending.push(".tmp");
+        fs::write(&pending, serde_json::to_vec(&[origin_x + x, origin_y + y])?)?;
+        fs::rename(pending, menu)?;
+        let mut open = proof.clone();
+        open.push(".second-open");
+        wait("the visible workspace switcher is ready for its click", 65, || {
+            Ok(std::path::Path::new(&open).is_file().then_some(()))
+        })?;
+        dispatch_click(&first_cdp, &button)?;
+        let mut selected = proof.clone();
+        selected.push(".second-selected");
+        wait("the native workspace menu selection", 65, || {
+            Ok(std::path::Path::new(&selected).is_file().then_some(()))
+        })?;
+    } else {
+        editor_smoke::key(first, b'N', 45, true)?;
+    }
+    let picker_window = app.get_webview("workspace-picker").ok_or("Workspace picker was closed")?.window();
+    let wait_for_add_form = |label| {
+        wait(label, 20, || {
+            Ok((picker_window.is_visible()?
+                && evaluate(picker, "document.querySelector('[data-step=add] input')?.value === ''")? == json!(true))
+                .then_some(()))
+        })
+    };
+    wait_for_add_form("the workspace add form opened with an empty address")?;
+    let mut marker = proof;
+    marker.push(".second-ready");
+    fs::write(marker, b"ready")?;
+    let hub = serde_json::to_string(second_hub)?;
+    when(
+        picker,
+        "second hub prefilled through the OS deep link",
+        60,
+        &format!(
+            "(() => {{ const url = document.querySelector('[data-step=add] input')?.value; return Boolean(url && new URL(url).href === new URL({hub}).href); }})()"
+        ),
+    )?;
+    if app
+        .state::<DesktopState>()
+        .lock()
+        .unwrap()
+        .registry
+        .views()
+        .len()
+        != 1
+    {
+        return Err(
+            "Opening the deep link should wait for confirmation before adding another workspace"
+                .into(),
+        );
+    }
+    click(picker, "[data-step=add] button[type=submit]")?;
+    click(picker, "[data-step=sign-in] button.primary")?;
+    when(
+        picker,
+        "second hub completed SSO",
+        110,
+        "Boolean(document.querySelector('[data-step=permissions] footer button.primary'))",
+    )?;
+    click(picker, "[data-step=permissions] footer button.primary")?;
+    let second_id = wait("second active workspace", 20, || {
+        let state = app.state::<DesktopState>();
+        let desktop = state.lock().unwrap();
+        Ok(desktop.active.filter(|id| *id != first_id))
+    })?;
+    let second = app
+        .get_webview(&format!("ui-{second_id}"))
+        .ok_or("The second workspace has no window")?;
+    let second_cdp = Cdp::new(second.clone())?;
+    when(
+        &second_cdp,
+        "second hub session in its own profile",
+        40,
+        "fetch('/api/me').then(async response => response.ok && (await response.json()).user.email === 'other@example.com')",
+    )?;
+    editor_smoke::key(&second, b'1', 18, false)?;
+    wait("Command-1 activates the first workspace", 12, || {
+        Ok((app.state::<DesktopState>().lock().unwrap().active == Some(first_id)).then_some(()))
+    })?;
+    when(
+        &first_cdp,
+        "first hub session after Command-1",
+        30,
+        "fetch('/api/me').then(async response => response.ok && (await response.json()).user.email === 'owner@example.com')",
+    )?;
+    editor_smoke::key(first, b'2', 19, false)?;
+    wait("Command-2 activates the second workspace", 12, || {
+        Ok((app.state::<DesktopState>().lock().unwrap().active == Some(second_id)).then_some(()))
+    })?;
+    // The remaining browser-side checks exercise the first hub.
+    editor_smoke::key(&second, b'1', 18, false)?;
+    wait("return to the first hub for its device checks", 12, || {
+        Ok((app.state::<DesktopState>().lock().unwrap().active == Some(first_id)).then_some(()))
+    })?;
+    if workspace_menu {
+        println!("Desktop journey: the visible workspace menu added a second hub with its own profile");
+        editor_smoke::wait_for_active_window(first, "first workspace after switching")?;
+        editor_smoke::key(first, b'N', 45, true)?;
+        wait_for_add_form("Command-Shift-N opened the add-workspace form")?;
+        editor_smoke::key(first, b'1', 18, false)?;
+        wait("Command-1 returned from Add to the first workspace", 12, || {
+            Ok((!picker_window.is_visible()?).then_some(()))
+        })?;
+    }
+    println!(
+        "Desktop journey: second hub added through the OS deep link and switched with Command-1/2"
+    );
+    Ok(())
+}
+
 fn run(app: &AppHandle, proof: &std::path::Path) -> Result<Value> {
     let hub = env::var("HARNESSLY_CEF_JOURNEY_HUB")?;
     let picker_view = app
@@ -539,6 +698,22 @@ fn run(app: &AppHandle, proof: &std::path::Path) -> Result<Value> {
         crate::editor_smoke::wait_for_active_window(&ui, "hosted workspace after opening")?;
         crate::editor_smoke::verify(&ui, &chat, ".hx-stage .hx-composer__input", "chat composer")?;
     }
+    #[cfg(target_os = "macos")]
+    let workspace_switch = if let Ok(second_hub) = env::var("HARNESSLY_CEF_JOURNEY_SECOND_HUB") {
+        let first = app
+            .state::<DesktopState>()
+            .lock()
+            .unwrap()
+            .active
+            .ok_or("The first workspace is not open")?;
+        check_workspace_switch(app, &picker, &ui, first, &second_hub)?;
+        true
+    } else {
+        false
+    };
+    #[cfg(not(target_os = "macos"))]
+    let workspace_switch = false;
+
     evaluate(
         &chat,
         r"(() => {
@@ -585,7 +760,6 @@ fn run(app: &AppHandle, proof: &std::path::Path) -> Result<Value> {
     if std::env::var_os("HARNESSLY_TEST_MAC_PERF").is_some() {
         return crate::performance_smoke::run(app, &ui, &chat, proof);
     }
-
     let id = id.as_str().ok_or("Missing chat identifier")?;
 
     let external = env::var("HARNESSLY_CEF_TEST_EXTERNAL_PAGE").ok();
@@ -657,7 +831,7 @@ fn run(app: &AppHandle, proof: &std::path::Path) -> Result<Value> {
     )?;
     dismiss_whats_new(&chat)?;
     let workspace_id = wait("visible native browser bounds", 15, || {
-        let desktop = app.state::<crate::desktop::DesktopState>();
+        let desktop = app.state::<DesktopState>();
         let desktop = desktop.lock().unwrap();
         let Some(id) = desktop.active else {
             return Ok(None);
@@ -796,5 +970,6 @@ fn run(app: &AppHandle, proof: &std::path::Path) -> Result<Value> {
         "browserSurvivesAttachment": true,
         "externalPage": external_origin,
         "notificationRequest": delivery,
+        "workspaceSwitch": workspace_switch,
     }))
 }

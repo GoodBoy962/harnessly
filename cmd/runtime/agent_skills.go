@@ -361,7 +361,14 @@ const routinesPromptText = "## Routines: what should happen again and again\n\n"
 	"die with this session. The hub runs a routine on one of the person's machines in a new chat with no one watching, checks its report and tells " +
 	"them. The prompt is the whole brief for that agent, which does not see this chat: what to gather and from where, what the result looks like, " +
 	"what counts as nothing new. Add deterministic checks the result must pass. Say back in one line: the name, the schedule in words, the next " +
-	"start, where the result goes. `harnessly routine list|set|pause|resume|run|runs|forget|delete` (or the routine_* tools) manage them.\n\n"
+	"start, where the result goes. `harnessly routine list|set|pause|resume|run|runs|forget|delete` (or the routine_* tools) manage them.\n\n" +
+	"A wish the person wrote as their own item in a Metis feed card («Можно следить» → «Своё»), or as a message to Metis, is a request to you, " +
+	"not a recipe of one connection: you decide what it is. A digest, a report or a reminder on a schedule: a routine (times in Moscow; two " +
+	"times one cron cannot say, like Monday 19:00 and Friday 09:00, are two routines with one brief; the brief names every system the answer needs: " +
+	"the lakehouse, PostHog, Grafana, the CRM, the tracker, the logs; do not check the connections yourself first and do not ask what is connected: the routine's agent opens them). An event to wait for: `trigger_add` or `watch_add`. Unclear which, or the " +
+	"main thing missing (when, what): one short question, and nothing made. Already watched (the context lists what is): say «уже слежу» and make " +
+	"nothing second. The lakehouse holds data, not events: only a routine reads it, never a trigger. Answer in one or two lines: what you made, " +
+	"when it fires in words, where the result goes.\n\n"
 
 // desktopPromptText is the workspace prompt's part on the person's Mac reached through the hub with the desktop app's
 // window closed (docs/hub/devices.md).
